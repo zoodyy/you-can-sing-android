@@ -1,0 +1,19 @@
+# Gradle / Android build output
+.gradle/
+build/
+app/build/
+app/.cxx/
+local.properties
+captures/
+*.apk
+*.aab
+
+# IDE
+.idea/workspace.xml
+.idea/caches/
+.idea/libraries/
+.idea/gradle.xml
+.idea/deploymentTargetSelector.xml
+.idea/androidTestResultsUserPreferences.xml
+*.iml
+.DS_Store

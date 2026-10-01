@@ -1,0 +1,7 @@
+# Startup and the screens' code paths, compiled ahead of time on install so the first
+# launches don't run them interpreted.
+HSPLnet/youcansing/learn2sing/**->**(**)**
+HSPLkotlinx/serialization/json/**->**(**)**
+HSPLkotlinx/serialization/internal/**->**(**)**
+HSPLkotlinx/serialization/json/internal/**->**(**)**
+HSPLkotlinx/coroutines/**->**(**)**

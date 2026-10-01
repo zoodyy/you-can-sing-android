@@ -1,0 +1,1 @@
+-keep class net.youcansing.learn2sing.audio.NativeAudio { *; }

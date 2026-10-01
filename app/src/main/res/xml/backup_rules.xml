@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Only the device id is backed up: it is the key to the user's private backup on the
+     server, which a reinstall restores the library from (see DeviceIdentifier). -->
+<full-backup-content>
+    <include domain="sharedpref" path="device_identity.xml" />
+</full-backup-content>
