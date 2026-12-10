@@ -98,17 +98,19 @@ fun InstrumentsScreen() {
         section(L("Custom"), key = "section.instruments.custom", headerHelp = SettingsCatalog.help("section.instruments.custom")) {
             CustomInstrumentStore.instruments.forEach { instrument ->
                 row(instrument.id) {
-                    FormRow(onClick = { SettingsTab.nav.push(SettingsRoute.CustomInstrument(instrument.id)) },
-                        help = L("A sound you uploaded yourself. Tap the name to open it, the speaker to hear it, and swipe left to delete it.")) {
-                        Column(Modifier.weight(1f)) {
-                            Text(instrument.name, style = TextStyles.body, color = palette.label)
-                            Text(describePitch(instrument.baseFrequency), style = TextStyles.footnote, color = palette.secondaryLabel)
+                    net.youcansing.learn2sing.ui.SwipeActionRow(onAction = { CustomInstrumentStore.delete(instrument.id) }) {
+                        FormRow(onClick = { SettingsTab.nav.push(SettingsRoute.CustomInstrument(instrument.id)) },
+                            help = L("A sound you uploaded yourself. Tap the name to open it, the speaker to hear it, and swipe left to delete it.")) {
+                            Column(Modifier.weight(1f)) {
+                                Text(instrument.name, style = TextStyles.body, color = palette.label)
+                                Text(describePitch(instrument.baseFrequency), style = TextStyles.footnote, color = palette.secondaryLabel)
+                            }
+                            if (instrumentRaw == CustomInstrumentStore.selectionTag(instrument.id)) {
+                                Icon(Icons.Filled.Check, null, tint = palette.accent, modifier = Modifier.size(20.dp))
+                            }
+                            SampleButton(InstrumentPreviewPlayer.isPlaying(instrument)) { InstrumentPreviewPlayer.play(instrument) }
+                            Chevron()
                         }
-                        if (instrumentRaw == CustomInstrumentStore.selectionTag(instrument.id)) {
-                            Icon(Icons.Filled.Check, null, tint = palette.accent, modifier = Modifier.size(20.dp))
-                        }
-                        SampleButton(InstrumentPreviewPlayer.isPlaying(instrument)) { InstrumentPreviewPlayer.play(instrument) }
-                        Chevron()
                     }
                 }
             }

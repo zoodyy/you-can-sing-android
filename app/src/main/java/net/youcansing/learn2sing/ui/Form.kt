@@ -1,5 +1,11 @@
 package net.youcansing.learn2sing.ui
 
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.draw.shadow
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -123,6 +129,7 @@ class SectionScope {
 }
 
 val formHorizontalInset = 16.dp
+private val sliderKnob = 28.dp
 val rowHorizontalPadding = 16.dp
 
 /** The row a settings search result points at, washed in the accent colour for a moment. */
@@ -451,6 +458,7 @@ fun RepeatingButton(onClick: () -> Unit, enabled: Boolean, content: @Composable 
     ) { content() }
 }
 
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun SliderRow(
     value: Float,
@@ -474,14 +482,32 @@ fun SliderRow(
                 valueText?.let { Text(it, style = TextStyles.body, color = palette.secondaryLabel) }
             }
         }
+        val active = palette.accent
+        val inactive = palette.fill
+        // iOS's slider: a white knob with a shadow, on a thin track filled up to the knob's centre.
         Slider(
             value = value,
             onValueChange = onValueChange,
             valueRange = range,
             steps = steps,
             onValueChangeFinished = onValueChangeFinished,
-            colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = palette.accent,
-                inactiveTrackColor = palette.fill, activeTickColor = Color.Transparent, inactiveTickColor = Color.Transparent),
+            thumb = {
+                Box(Modifier.size(sliderKnob).shadow(3.dp, CircleShape).background(Color.White, CircleShape))
+            },
+            track = { state ->
+                val span = state.valueRange.endInclusive - state.valueRange.start
+                val fraction = if (span > 0) ((state.value - state.valueRange.start) / span).coerceIn(0f, 1f) else 0f
+                // The track is laid out between the knob's two end positions; it is drawn out
+                // under the knob at both ends, so it spans the row as iOS's does.
+                Canvas(Modifier.fillMaxWidth().height(4.dp)) {
+                    val overhang = sliderKnob.toPx() / 2
+                    val radius = CornerRadius(size.height / 2)
+                    drawRoundRect(inactive, topLeft = Offset(-overhang, 0f),
+                        size = Size(size.width + 2 * overhang, size.height), cornerRadius = radius)
+                    drawRoundRect(active, topLeft = Offset(-overhang, 0f),
+                        size = Size(overhang + fraction * size.width, size.height), cornerRadius = radius)
+                }
+            },
         )
     }
 }
@@ -507,7 +533,8 @@ fun TextFieldRow(
             .heightIn(min = 44.dp)
             .explain(help)
             .padding(horizontal = rowHorizontalPadding, vertical = 11.dp),
-        contentAlignment = Alignment.CenterStart,
+        // A multi-line field starts its text, and its placeholder, at the top.
+        contentAlignment = if (singleLine) Alignment.CenterStart else Alignment.TopStart,
     ) {
         if (value.isEmpty()) Text(placeholder, style = textStyle, color = palette.tertiaryLabel)
         BasicTextField(

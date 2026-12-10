@@ -180,7 +180,9 @@ fun Screen(
     val back = onBack ?: if (nav.canPop) ({ nav.pop() }) else null
     val colors = TopAppBarDefaults.topAppBarColors(
         containerColor = background,
-        scrolledContainerColor = palette.material,
+        // Opaque: iOS blurs what scrolls under its bar, and a see-through bar without the
+        // blur would show the list's text through it, sharp and faint.
+        scrolledContainerColor = palette.material.copy(alpha = 1f),
         titleContentColor = palette.label,
         actionIconContentColor = palette.accent,
         navigationIconContentColor = palette.accent,

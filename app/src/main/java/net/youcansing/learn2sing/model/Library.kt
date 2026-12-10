@@ -9,7 +9,6 @@ import net.youcansing.learn2sing.core.upper
 import net.youcansing.learn2sing.i18n.L
 import net.youcansing.learn2sing.i18n.LanguageManager
 import net.youcansing.learn2sing.progress.ScoreHistory
-import net.youcansing.learn2sing.store.ExerciseStore
 import net.youcansing.learn2sing.store.localizedName
 import java.text.Collator
 import java.util.UUID

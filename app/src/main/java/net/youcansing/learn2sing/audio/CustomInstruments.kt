@@ -8,7 +8,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
-import kotlinx.serialization.json.JsonElement
 import net.youcansing.learn2sing.core.AppJson
 import net.youcansing.learn2sing.core.Defaults
 import net.youcansing.learn2sing.core.upper

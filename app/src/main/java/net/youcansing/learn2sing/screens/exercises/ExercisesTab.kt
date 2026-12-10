@@ -42,7 +42,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -300,39 +299,42 @@ private fun ExercisesScreen() {
         val searchField: androidx.compose.foundation.lazy.LazyListScope.() -> Unit = {
             item(key = "search") { SearchField(ExercisesTab.searchText, { ExercisesTab.searchText = it }, L("Exercises, Descriptions")) }
         }
-        when {
-            sections.isEmpty() && isSearching -> EmptyState(padding, searchField,
-                L("No Results for “%s”", query), L("Check the spelling or try a new search."))
-            sections.isEmpty() && activeFilters.isNotEmpty() -> EmptyState(padding, searchField,
-                L("No Matching Exercises"), L("No exercise matches the selected filters."),
+        // The empty states live in the same list as the search field, so typing that empties the list
+        // doesn't swap the field for a new one (which would drop focus and keystrokes).
+        val emptyState: (androidx.compose.foundation.lazy.LazyListScope.() -> Unit)? = when {
+            sections.isNotEmpty() -> null
+            isSearching -> emptyStateItem(L("No Results for “%s”", query), L("Check the spelling or try a new search."))
+            activeFilters.isNotEmpty() -> emptyStateItem(L("No Matching Exercises"), L("No exercise matches the selected filters."),
                 L("Clear Filters")) { ExercisesTab.activeFilters = emptySet() }
-            else -> ExerciseList(
-                sections = sections,
-                state = listState,
-                contentPadding = padding,
-                header = searchField,
-                onSelect = { id, _ ->
-                    ExercisesTab.playQueue = sections.flatMap { s -> s.items.map { it.id } }
-                    nav.push(ExerciseRoute.Play(id))
-                },
-                onSettings = { nav.push(ExerciseRoute.Settings(it)) },
-                onToggleCollapse = { category ->
-                    if (query.isEmpty()) collapsedRaw = (if (category in collapsed) collapsed - category else collapsed + category)
-                        .sorted().joinToString("\n")
-                },
-                onHeaderLongPress = { nav.push(ExerciseRoute.EditCategories) },
-                onMove = if (sort == ExerciseSort.Own) ({ id, category, before ->
-                    ExerciseStore.moveExercise(id, category, before, holdsFavouritesOnTop)
-                }) else null,
-                onDragChange = { isDragging = it },
-                highlightedID = ExercisesTab.highlightedExerciseID,
-                categoryHint = ExercisesTab.categoryHint,
-                onCategoryHintShown = {
-                    CategoryHint.markShown()
-                    ExercisesTab.categoryHint = null
-                },
-            )
+            else -> null
         }
+        ExerciseList(
+            sections = sections,
+            state = listState,
+            contentPadding = padding,
+            header = searchField,
+            onSelect = { id, _ ->
+                ExercisesTab.playQueue = sections.flatMap { s -> s.items.map { it.id } }
+                nav.push(ExerciseRoute.Play(id))
+            },
+            onSettings = { nav.push(ExerciseRoute.Settings(it)) },
+            onToggleCollapse = { category ->
+                if (query.isEmpty()) collapsedRaw = (if (category in collapsed) collapsed - category else collapsed + category)
+                    .sorted().joinToString("\n")
+            },
+            onHeaderLongPress = { nav.push(ExerciseRoute.EditCategories) },
+            onMove = if (sort == ExerciseSort.Own) ({ id, category, before ->
+                ExerciseStore.moveExercise(id, category, before, holdsFavouritesOnTop)
+            }) else null,
+            onDragChange = { isDragging = it },
+            highlightedID = ExercisesTab.highlightedExerciseID,
+            categoryHint = ExercisesTab.categoryHint,
+            onCategoryHintShown = {
+                CategoryHint.markShown()
+                ExercisesTab.categoryHint = null
+            },
+            footer = emptyState,
+        )
     }
 }
 
@@ -351,7 +353,8 @@ fun SearchField(text: String, onChange: (String) -> Unit, prompt: String, modifi
     ) {
         Icon(Icons.Filled.Search, null, tint = palette.secondaryLabel, modifier = Modifier.size(20.dp))
         Box(Modifier.weight(1f)) {
-            if (text.isEmpty()) Text(prompt, style = TextStyles.body, color = palette.secondaryLabel, maxLines = 1)
+            if (text.isEmpty()) Text(prompt, style = TextStyles.body, color = palette.secondaryLabel, maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
             BasicTextField(text, onChange, singleLine = true, textStyle = TextStyles.body.copy(color = palette.label),
                 cursorBrush = SolidColor(palette.accent), keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 modifier = Modifier.fillMaxWidth())
@@ -363,20 +366,15 @@ fun SearchField(text: String, onChange: (String) -> Unit, prompt: String, modifi
     }
 }
 
-@Composable
-private fun EmptyState(padding: PaddingValues, header: androidx.compose.foundation.lazy.LazyListScope.() -> Unit,
-                       title: String, message: String, action: String? = null, onAction: () -> Unit = {}) {
-    LazyColumn(Modifier.fillMaxSize().background(palette.groupedBackground),
-        contentPadding = PaddingValues(top = padding.calculateTopPadding())) {
-        header()
-        item {
-            Column(Modifier.fillMaxWidth().padding(top = 120.dp, start = 32.dp, end = 32.dp),
-                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.Filled.Search, null, tint = palette.secondaryLabel, modifier = Modifier.size(48.dp))
-                Text(title, style = TextStyles.title2, color = palette.label, textAlign = TextAlign.Center)
-                Text(message, style = TextStyles.subheadline, color = palette.secondaryLabel, textAlign = TextAlign.Center)
-                action?.let { TextButton(onClick = onAction) { Text(it, color = palette.accent) } }
-            }
+private fun emptyStateItem(title: String, message: String, action: String? = null,
+                           onAction: () -> Unit = {}): androidx.compose.foundation.lazy.LazyListScope.() -> Unit = {
+    item(key = "empty-state") {
+        Column(Modifier.fillMaxWidth().padding(top = 100.dp, start = 32.dp, end = 32.dp),
+            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Icon(Icons.Filled.Search, null, tint = palette.secondaryLabel, modifier = Modifier.size(48.dp))
+            Text(title, style = TextStyles.title2, color = palette.label, textAlign = TextAlign.Center)
+            Text(message, style = TextStyles.subheadline, color = palette.secondaryLabel, textAlign = TextAlign.Center)
+            action?.let { TextButton(onClick = onAction) { Text(it, color = palette.accent) } }
         }
     }
 }

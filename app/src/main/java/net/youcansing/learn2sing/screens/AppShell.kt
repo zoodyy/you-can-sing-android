@@ -3,7 +3,9 @@ package net.youcansing.learn2sing.screens
 import android.app.Activity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
@@ -99,7 +101,10 @@ fun AppShell() {
                     if (!AppChrome.isTabBarHidden && !imeVisible) TabBar()
                 },
             ) { padding ->
-                Box(Modifier.fillMaxSize().padding(bottom = padding.calculateBottomPadding())) {
+                // The tab bar already covers the system navigation bar, so screens asking for that
+                // inset get nothing while it shows, and the full inset once it hides (playback).
+                val tabBar = PaddingValues(bottom = padding.calculateBottomPadding())
+                Box(Modifier.fillMaxSize().padding(tabBar).consumeWindowInsets(tabBar)) {
                     val tab = AppNavigation.selectedTab
                     holder.SaveableStateProvider(tab.name) {
                         when (tab) {

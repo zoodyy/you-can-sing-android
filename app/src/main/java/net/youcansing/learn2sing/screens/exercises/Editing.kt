@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -56,7 +57,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
@@ -430,7 +430,7 @@ fun EditingScreen(exercise: Exercise) {
     fun penEnded() {
         when (val state = interaction) {
             is Interaction.Creating -> save(newNotes = notes + state.note)
-            is Interaction.PendingNote -> ToastCenter.show(L("Notes Can't Overlap"), Icons.Filled.Stop)
+            is Interaction.PendingNote -> ToastCenter.show(L("Notes Can't Overlap"), Icons.Filled.Warning)
             else -> {}
         }
         interaction = Interaction.Idle

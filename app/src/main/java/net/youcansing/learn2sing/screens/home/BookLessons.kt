@@ -27,7 +27,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -142,7 +141,7 @@ fun BookLessonsScreen(onOpen: (List<String>, Int) -> Unit) {
 
 @Composable
 fun BookLessonScreen(lesson: BookLesson, onSkip: (() -> Unit)?, onFinish: () -> Unit) {
-    Screen(title = L(lesson.title), background = palette.cell) { padding ->
+    Screen(title = L(lesson.title), background = palette.background) { padding ->
         Column(Modifier.fillMaxSize()) {
             Column(
                 Modifier

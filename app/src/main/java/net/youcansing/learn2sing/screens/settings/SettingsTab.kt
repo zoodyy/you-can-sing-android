@@ -12,21 +12,17 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Feed
 import androidx.compose.material.icons.filled.AccountCircle
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Home
@@ -37,7 +33,7 @@ import androidx.compose.material.icons.filled.Piano
 import androidx.compose.material.icons.filled.PlayCircleOutline
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.RecordVoiceOver
-import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Search
@@ -47,7 +43,6 @@ import androidx.compose.material.icons.outlined.Feedback
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -67,14 +62,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import net.youcansing.learn2sing.audio.AudioRouteManager
-import net.youcansing.learn2sing.audio.CustomInstrumentStore
 import net.youcansing.learn2sing.core.AppScope
 import net.youcansing.learn2sing.core.boolPref
 import net.youcansing.learn2sing.core.doublePref
@@ -119,9 +112,7 @@ import net.youcansing.learn2sing.ui.LabelRow
 import net.youcansing.learn2sing.ui.NavStack
 import net.youcansing.learn2sing.ui.PickerRow
 import net.youcansing.learn2sing.ui.Route
-import net.youcansing.learn2sing.ui.RowIcon
 import net.youcansing.learn2sing.ui.Screen
-import net.youcansing.learn2sing.ui.SectionFooter
 import net.youcansing.learn2sing.ui.SliderRow
 import net.youcansing.learn2sing.ui.StepperRow
 import net.youcansing.learn2sing.ui.TextStyles
@@ -257,61 +248,73 @@ fun SettingsForm(
     val query = searchText.trim()
     val listState = rememberLazyListState()
     val keyIndex = remember { HashMap<Any, Int>() }
+    RevealPendingSetting(screen, listState, keyIndex)
+    Screen(title = title, actions = actions, background = background) { padding ->
+        // One list for both the settings and the search results, so the search field stays the same
+        // field (and keeps focus and the cursor) while typing switches between them.
+        Form(state = listState, contentPadding = PaddingValues(top = padding.calculateTopPadding()),
+            keyIndex = if (query.isEmpty()) keyIndex else null) {
+            item(key = "search") { SettingsSearchField(searchText, { searchText = it }, L("Search %s", screen.title)) }
+            if (query.isEmpty()) content() else settingsSearchResults(query, screen) { searchText = "" }
+        }
+    }
+}
+
+/**
+ * Scrolls to and flashes the setting a search result pointed at, once [screen] is showing.
+ * Clearing `pending` restarts the effect, so the reveal itself runs in the screen's own scope.
+ */
+@Composable
+fun RevealPendingSetting(screen: SettingsScreenID, listState: androidx.compose.foundation.lazy.LazyListState, keyIndex: Map<Any, Int>) {
     val pending = SettingsSearch.pending
+    val scope = rememberCoroutineScope()
     LaunchedEffect(pending) {
         val key = pending ?: return@LaunchedEffect
         if (SettingsCatalog.entry(key)?.screen != screen) return@LaunchedEffect
         SettingsSearch.pending = null
-        delay(400)
-        keyIndex[key]?.let { index ->
-            listState.animateScrollToItem(index, -listState.layoutInfo.viewportSize.height / 3)
-        }
-        delay(400)
-        FormFlash.flashing = key
-        delay(1700)
-        if (FormFlash.flashing == key) FormFlash.flashing = null
-    }
-    Screen(title = title, actions = actions, background = background) { padding ->
-        if (query.isEmpty()) {
-            Form(state = listState, contentPadding = PaddingValues(top = padding.calculateTopPadding()), keyIndex = keyIndex) {
-                item(key = "search") { SettingsSearchField(searchText, { searchText = it }, L("Search %s", screen.title)) }
-                content()
+        scope.launch {
+            delay(400)
+            keyIndex[key]?.let { index ->
+                listState.animateScrollToItem(index, -listState.layoutInfo.viewportSize.height / 3)
             }
-        } else {
-            val results = SettingsCatalog.results(query, screen)
-            LazyColumn(Modifier.fillMaxSize().background(palette.groupedBackground),
-                contentPadding = PaddingValues(top = padding.calculateTopPadding(), bottom = 24.dp)) {
-                item { SettingsSearchField(searchText, { searchText = it }, L("Search %s", screen.title)) }
-                if (results.isEmpty()) {
-                    item {
-                        Column(Modifier.fillMaxWidth().padding(top = 100.dp, start = 32.dp, end = 32.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Icon(Icons.Filled.Search, null, tint = palette.secondaryLabel, modifier = Modifier.size(48.dp))
-                            Text(L("No Results for “%s”", query), style = TextStyles.title2, color = palette.label, textAlign = TextAlign.Center)
-                            Text(L("Check the spelling or try a new search."), style = TextStyles.subheadline,
-                                color = palette.secondaryLabel, textAlign = TextAlign.Center)
-                        }
+            delay(400)
+            FormFlash.flashing = key
+            delay(1700)
+            if (FormFlash.flashing == key) FormFlash.flashing = null
+        }
+    }
+}
+
+/** The settings under [screen] matching [query], each taking you to its own screen. */
+fun net.youcansing.learn2sing.ui.FormScope.settingsSearchResults(query: String, screen: SettingsScreenID, clear: () -> Unit) {
+    val results = SettingsCatalog.results(query, screen)
+    if (results.isEmpty()) {
+        item(key = "no-results") {
+            Column(Modifier.fillMaxWidth().padding(top = 100.dp, start = 32.dp, end = 32.dp),
+                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Filled.Search, null, tint = palette.secondaryLabel, modifier = Modifier.size(48.dp))
+                Text(L("No Results for “%s”", query), style = TextStyles.title2, color = palette.label, textAlign = TextAlign.Center)
+                Text(L("Check the spelling or try a new search."), style = TextStyles.subheadline,
+                    color = palette.secondaryLabel, textAlign = TextAlign.Center)
+            }
+        }
+        return
+    }
+    item(key = "results-top") { androidx.compose.foundation.layout.Spacer(Modifier.height(12.dp)) }
+    results.forEachIndexed { index, entry ->
+        item(key = "result-${entry.key}") {
+            net.youcansing.learn2sing.ui.FormCell(isFirst = index == 0, isLast = index == results.lastIndex) {
+                FormRow(onClick = {
+                    clear()
+                    SettingsTab.reveal(entry.key)
+                }, help = L("Takes you to the screen this setting is on and points it out. Nothing is changed from here.")) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(entry.title, style = TextStyles.body, color = palette.label)
+                        val parts = entry.screen.trail(screen).map { it.title }.toMutableList()
+                        if (entry.section != null && entry.section != parts.lastOrNull()) parts += entry.section
+                        Text(parts.joinToString(" › "), style = TextStyles.footnote, color = palette.secondaryLabel)
                     }
-                } else {
-                    item { androidx.compose.foundation.layout.Spacer(Modifier.height(12.dp)) }
-                    results.forEachIndexed { index, entry ->
-                        item(key = entry.key) {
-                            net.youcansing.learn2sing.ui.FormCell(isFirst = index == 0, isLast = index == results.lastIndex) {
-                                FormRow(onClick = {
-                                    searchText = ""
-                                    SettingsTab.reveal(entry.key)
-                                }, help = L("Takes you to the screen this setting is on and points it out. Nothing is changed from here.")) {
-                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        Text(entry.title, style = TextStyles.body, color = palette.label)
-                                        val parts = entry.screen.trail(screen).map { it.title }.toMutableList()
-                                        if (entry.section != null && entry.section != parts.lastOrNull()) parts += entry.section
-                                        Text(parts.joinToString(" › "), style = TextStyles.footnote, color = palette.secondaryLabel)
-                                    }
-                                    Chevron()
-                                }
-                            }
-                        }
-                    }
+                    Chevron()
                 }
             }
         }
@@ -398,19 +401,33 @@ private fun AudioSettingsScreen() {
             }
             row("audio.micDelay") {
                 var text by remember(micDelayMs) { mutableStateOf(formatMs(micDelayMs)) }
+                var edited by remember { mutableStateOf(false) }
+                fun commit() {
+                    if (!edited) return
+                    edited = false
+                    text.replace(',', '.').toDoubleOrNull()?.let { v -> micDelayMs = v }
+                }
+                val currentCommit by androidx.compose.runtime.rememberUpdatedState(::commit)
+                val focus = androidx.compose.ui.platform.LocalFocusManager.current
+                // Leaving the screen with the field still focused keeps what was typed.
+                DisposableEffect(Unit) { onDispose { currentCommit() } }
                 FormRow(help = SettingsCatalog.help("audio.micDelay")) {
                     val color = if (autoMicDelay) palette.secondaryLabel else palette.label
                     Text(L("Microphone delay"), style = TextStyles.body, color = color, modifier = Modifier.weight(1f))
                     BasicTextField(
                         value = text,
-                        onValueChange = { new -> text = new.filter { it.isDigit() || it == '.' || it == ',' || it == '-' } },
+                        onValueChange = { new ->
+                            text = new.filter { it.isDigit() || it == '.' || it == ',' || it == '-' }
+                            edited = true
+                        },
                         enabled = !autoMicDelay,
                         singleLine = true,
                         textStyle = TextStyles.body.copy(color = color, textAlign = TextAlign.End),
                         cursorBrush = SolidColor(palette.accent),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = androidx.compose.ui.text.input.ImeAction.Done),
+                        keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { focus.clearFocus() }),
                         modifier = Modifier.width(70.dp).onFocusChanged {
-                            if (!it.isFocused) text.replace(',', '.').toDoubleOrNull()?.let { v -> micDelayMs = v }
+                            if (!it.isFocused) commit()
                         },
                     )
                     Text(L("ms"), style = TextStyles.body, color = palette.secondaryLabel)
@@ -592,7 +609,7 @@ fun HomeTabSettingsScreen(openCategories: () -> Unit, openWhitelist: () -> Unit)
                     AppScope.launch {
                         if (NewForYouFeed.isFetching) return@launch
                         NewForYouFeed.refresh()
-                        if (NewForYouFeed.didFail) ToastCenter.show(L("Couldn't Reload New for You"), Icons.Filled.Refresh)
+                        if (NewForYouFeed.didFail) ToastCenter.show(L("Couldn't Reload New for You"), Icons.Filled.Warning)
                         else ToastCenter.show(L("New for You Reloaded!"))
                     }
                 }, help = SettingsCatalog.help("homeTab.reloadNewForYou")) {

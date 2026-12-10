@@ -25,6 +25,8 @@ import net.youcansing.learn2sing.visuals.SystemAppearance
 @Immutable
 data class Palette(
     val isDark: Boolean,
+    /** systemBackground: behind plain (not grouped) screens. */
+    val background: Color,
     val groupedBackground: Color,
     val cell: Color,
     val cellPressed: Color,
@@ -46,6 +48,7 @@ data class Palette(
     companion object {
         val light = Palette(
             isDark = false,
+            background = Color.White,
             groupedBackground = Color(0xFFF2F2F7),
             cell = Color.White,
             cellPressed = Color(0xFFD1D1D6),
@@ -66,6 +69,7 @@ data class Palette(
         )
         val dark = Palette(
             isDark = true,
+            background = Color.Black,
             groupedBackground = Color.Black,
             cell = Color(0xFF1C1C1E),
             cellPressed = Color(0xFF3A3A3C),

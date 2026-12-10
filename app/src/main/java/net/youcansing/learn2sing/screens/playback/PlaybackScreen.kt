@@ -43,8 +43,6 @@ import net.youcansing.learn2sing.audio.ExercisePlayer
 import net.youcansing.learn2sing.audio.PitchDetector
 import net.youcansing.learn2sing.community.CommunitySync
 import net.youcansing.learn2sing.community.PublicIdentifier
-import net.youcansing.learn2sing.core.Defaults
-import net.youcansing.learn2sing.core.boolPref
 import net.youcansing.learn2sing.core.doublePref
 import net.youcansing.learn2sing.core.intPref
 import net.youcansing.learn2sing.core.stringPref
@@ -454,7 +452,7 @@ private fun PlaybackRun(
                 val trail = trailPath(run.trail.samples, layout, beat, r, size.height)
 
                 val targetHalf = (baseRowH - 2 * d) / 2 * ScoreTargetWindow.fraction(targetPercent).toFloat()
-                val tolerance = ((targetHalf + 1.25 * d) / baseRowH).toDouble()
+                val tolerance = (targetHalf + 1.25 * d) / baseRowH
                 val noteShift = micDelayBeats(micDelayMs + detector.lookAheadMs, bpm)
                 if (mode == PlaybackMode.Normal) run.scorer.update(beat, notes, singerPitch, tolerance, noteShift)
 

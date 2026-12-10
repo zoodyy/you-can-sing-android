@@ -5,6 +5,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import net.youcansing.learn2sing.core.AppScope
 import net.youcansing.learn2sing.core.Defaults
@@ -193,10 +194,13 @@ class CommunityFeed(val uploaderID: String?) {
         AppScope.launch { refresh() }
     }
 
+    /** Runs in the app's scope, so a screen going away doesn't cut the fetch off half-way. */
     suspend fun refresh() {
-        performRefresh()
-        loadPendingPage()
-        AppScope.launch { continueFullLoad() }
+        AppScope.async {
+            performRefresh()
+            loadPendingPage()
+            AppScope.launch { continueFullLoad() }
+        }.await()
     }
 
     private suspend fun performRefresh() {

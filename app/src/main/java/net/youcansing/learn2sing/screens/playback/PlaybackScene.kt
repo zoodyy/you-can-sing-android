@@ -1,12 +1,10 @@
 package net.youcansing.learn2sing.screens.playback
 
 import android.graphics.Paint
-import android.graphics.RectF
 import android.graphics.Typeface
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -21,9 +19,7 @@ import net.youcansing.learn2sing.model.MIDINote
 import net.youcansing.learn2sing.model.MIDIText
 import net.youcansing.learn2sing.model.PitchSample
 import net.youcansing.learn2sing.model.RepeatLayout
-import net.youcansing.learn2sing.model.hiPitch
 import net.youcansing.learn2sing.model.isBlack
-import net.youcansing.learn2sing.model.loPitch
 import net.youcansing.learn2sing.model.midiTextChipWidth
 import net.youcansing.learn2sing.model.midiTextFontSize
 import net.youcansing.learn2sing.model.pitchName
@@ -31,8 +27,6 @@ import net.youcansing.learn2sing.visuals.PlaybackFont
 import net.youcansing.learn2sing.visuals.PlayheadStyle
 import net.youcansing.learn2sing.visuals.RepetitionCounterPosition
 import net.youcansing.learn2sing.visuals.VisualSettings
-import net.youcansing.learn2sing.visuals.playbackBeatWidth
-import net.youcansing.learn2sing.visuals.playbackKeyboardWidth
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
@@ -90,12 +84,38 @@ fun repetitionPitches(notes: List<MIDINote>, beat: Double, repeatLayout: RepeatL
 fun PlaybackFont.typeface(weight: Int): Typeface {
     val family = when (this) {
         PlaybackFont.System -> Typeface.DEFAULT
-        PlaybackFont.Rounded -> Typeface.create("sans-serif-rounded", Typeface.NORMAL).takeIf { it != Typeface.DEFAULT }
-            ?: Typeface.create("sans-serif", Typeface.NORMAL)
+        PlaybackFont.Rounded -> return RoundedTypeface.at(weight)
         PlaybackFont.Serif -> Typeface.SERIF
         PlaybackFont.Monospaced -> Typeface.MONOSPACE
     }
     return Typeface.create(family, weight, false)
+}
+
+/**
+ * Nunito, bundled in its variable cut, standing in for iOS's SF Rounded — Android has no
+ * rounded system face. One typeface per weight, set on the font's own weight axis.
+ */
+object RoundedTypeface {
+    lateinit var assets: android.content.res.AssetManager
+    private val cache = HashMap<Int, Typeface>()
+
+    /** Nunito draws lighter than SF Rounded at the same nominal weight; one step up matches it. */
+    private const val weightOffset = 100
+
+    fun at(nominal: Int): Typeface = synchronized(cache) {
+        cache.getOrPut(nominal) {
+            val weight = (nominal + weightOffset).coerceAtMost(1000)
+            runCatching {
+                val font = android.graphics.fonts.Font.Builder(assets, "fonts/Nunito.ttf")
+                    .setFontVariationSettings("'wght' $weight")
+                    .setWeight(weight)
+                    .build()
+                Typeface.CustomFallbackBuilder(android.graphics.fonts.FontFamily.Builder(font).build())
+                    .setStyle(android.graphics.fonts.FontStyle(weight, android.graphics.fonts.FontStyle.FONT_SLANT_UPRIGHT))
+                    .build()
+            }.getOrNull() ?: Typeface.create(Typeface.SANS_SERIF, nominal, false)
+        }
+    }
 }
 
 /** The paints the scene draws its text with, made once per run rather than per frame. */

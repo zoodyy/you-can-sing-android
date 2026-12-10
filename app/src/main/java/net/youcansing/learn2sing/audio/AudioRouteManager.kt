@@ -34,7 +34,9 @@ object AudioRouteManager {
         else -> option
     }
 
-    private lateinit var audioManager: AudioManager
+    private lateinit var appContext: Context
+    private val audioManager: AudioManager by lazy { appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var focusRequest: AudioFocusRequest? = null
     private var usingCommunicationDevice = false
 
@@ -66,12 +68,16 @@ object AudioRouteManager {
     private val communicationTypes = setOf(AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLE_HEADSET)
 
     fun init(context: Context) {
-        audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        refreshOptions()
-        audioManager.registerAudioDeviceCallback(object : AudioDeviceCallback() {
-            override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) = refreshOptions()
-            override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) = refreshOptions()
-        }, Handler(Looper.getMainLooper()))
+        appContext = context.applicationContext
+        // Reaching the audio service and listing its devices takes a noticeable moment at launch,
+        // so it happens off the main thread; the lists start out with just the built-in choices.
+        Thread({
+            refreshOptions()
+            audioManager.registerAudioDeviceCallback(object : AudioDeviceCallback() {
+                override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) = refreshOptions()
+                override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) = refreshOptions()
+            }, mainHandler)
+        }, "audio-routes").start()
     }
 
     /** What a device is listed as: its own name for wireless ones, its kind otherwise. */
@@ -86,11 +92,13 @@ object AudioRouteManager {
     private fun inputs() = audioManager.getDevices(AudioManager.GET_DEVICES_INPUTS).filter { it.type in externalInputTypes }
 
     fun refreshOptions() {
-        if (!::audioManager.isInitialized) return
+        if (!::appContext.isInitialized) return
         val outs = (listOf(automatic, builtInSpeaker) + outputs().map { name(it) }).distinct()
         val ins = (listOf(automatic, builtInMic) + inputs().map { name(it) }).distinct()
-        if (outs != outputOptions) outputOptions = outs
-        if (ins != inputOptions) inputOptions = ins
+        mainHandler.post {
+            if (outs != outputOptions) outputOptions = outs
+            if (ins != inputOptions) inputOptions = ins
+        }
     }
 
     /** The output device the player opens on; 0 lets Android route (headphones first). */

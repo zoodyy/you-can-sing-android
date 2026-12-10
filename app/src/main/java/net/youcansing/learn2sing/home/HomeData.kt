@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import net.youcansing.learn2sing.community.CommunityFeed
@@ -297,7 +298,15 @@ object NewForYouFeed {
         refresh()
     }
 
+    /**
+     * The fetch belongs to the feed, not to the screen that asked for it: it runs in the app's
+     * scope, so leaving Home mid-fetch doesn't cut it off with the feed still marked as fetching.
+     */
     suspend fun refresh() {
+        AppScope.async { performRefresh() }.await()
+    }
+
+    private suspend fun performRefresh() {
         if (isFetching) return
         isFetching = true
         didFail = false

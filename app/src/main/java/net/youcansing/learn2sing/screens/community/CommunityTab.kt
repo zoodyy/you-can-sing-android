@@ -1,26 +1,23 @@
 package net.youcansing.learn2sing.screens.community
 
-import android.text.format.DateUtils
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Cancel
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.FilterAlt
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.Flag
@@ -29,19 +26,16 @@ import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -245,33 +239,33 @@ private fun CommunityScreen() {
             CommunitySortMenu()
         },
     ) { padding ->
-        if (sections.isEmpty()) {
-            CommunityEmptyState(list, searchText, padding, searchField) {
+        // The empty state is the list's footer rather than a list of its own, so the search field
+        // stays the same field while typing empties and refills the list.
+        val isEmpty = sections.isEmpty()
+        ExerciseList(
+            sections = sections,
+            contentPadding = padding,
+            header = searchField,
+            onSelect = { id, _ ->
+                val uploader = users[id]
+                if (uploader != null) nav.push(ExerciseRoute.User(uploader.first, uploader.second))
+                else {
+                    CommunityTab.playQueue = sections.flatMap { s -> s.items.map { it.id } }.filter { users[it] == null }
+                    nav.push(ExerciseRoute.Play(id))
+                }
+            },
+            onSelectUploader = { name ->
+                CommunitySync.uploaderID(name, list)?.let { nav.push(ExerciseRoute.User(it, name)) }
+            },
+            onRefresh = { list.refresh() },
+            onLoadMore = if (isSearching || isEmpty) null else ({ AppScope.launch { list.loadNextPage() } }),
+            loadMoreThreshold = CommunityFeed.pageSize,
+            showsLoadMoreSpinner = !isSearching && !isEmpty && list.hasMorePages,
+            footer = if (isEmpty) communityEmptyState(list, searchText) {
                 EmptyMessage(Icons.Filled.Groups, L("No Community Exercises"),
                     L("Public exercises shared by all users appear here. Pull down to refresh."))
-            }
-        } else {
-            ExerciseList(
-                sections = sections,
-                contentPadding = padding,
-                header = searchField,
-                onSelect = { id, _ ->
-                    val uploader = users[id]
-                    if (uploader != null) nav.push(ExerciseRoute.User(uploader.first, uploader.second))
-                    else {
-                        CommunityTab.playQueue = sections.flatMap { s -> s.items.map { it.id } }.filter { users[it] == null }
-                        nav.push(ExerciseRoute.Play(id))
-                    }
-                },
-                onSelectUploader = { name ->
-                    CommunitySync.uploaderID(name, list)?.let { nav.push(ExerciseRoute.User(it, name)) }
-                },
-                onRefresh = { list.refresh() },
-                onLoadMore = if (isSearching) null else ({ AppScope.launch { list.loadNextPage() } }),
-                loadMoreThreshold = CommunityFeed.pageSize,
-                showsLoadMoreSpinner = !isSearching && list.hasMorePages,
-            )
-        }
+            } else null,
+        )
     }
 }
 
@@ -287,33 +281,21 @@ fun EmptyMessage(icon: androidx.compose.ui.graphics.vector.ImageVector, title: S
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun CommunityEmptyState(list: CommunityFeed, searchText: String, padding: PaddingValues,
-                                header: LazyListScope.() -> Unit, empty: @Composable () -> Unit) {
-    var refreshing by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
-    PullToRefreshBox(isRefreshing = refreshing, onRefresh = {
-        refreshing = true
-        scope.launch { list.refresh(); refreshing = false }
-    }) {
-        LazyColumn(Modifier.fillMaxSize().background(palette.groupedBackground),
-            contentPadding = PaddingValues(top = padding.calculateTopPadding())) {
-            header()
-            item {
-                Box(Modifier.fillMaxWidth().padding(top = 120.dp), contentAlignment = Alignment.Center) {
-                    when {
-                        searchText.isNotBlank() -> EmptyMessage(Icons.Filled.Cancel, L("No Results for “%s”", searchText.trim()),
-                            L("Check the spelling or try a new search."))
-                        list.isFetching -> CircularProgressIndicator(Modifier.size(28.dp), color = palette.secondaryLabel)
-                        list.didFail -> Box(Modifier.clickable { scope.launch { list.refresh() } }.padding(16.dp)) {
-                            FeedRetryIcon(L("The community list didn't load. Tap to try again."))
-                        }
-                        list.activeFilter != null -> EmptyMessage(Icons.Filled.FilterList, L("No Matching Exercises"),
-                            L("No public exercise matches the selected filters."), L("Clear Filters")) { list.setFilter(null) }
-                        else -> empty()
-                    }
+/** What an empty community list shows under its search field: no results, loading, a retry, or [empty]. */
+private fun communityEmptyState(list: CommunityFeed, searchText: String,
+                                empty: @Composable () -> Unit): LazyListScope.() -> Unit = {
+    item(key = "empty-state") {
+        Box(Modifier.fillMaxWidth().padding(top = 120.dp), contentAlignment = Alignment.Center) {
+            when {
+                searchText.isNotBlank() -> EmptyMessage(Icons.Filled.Search, L("No Results for “%s”", searchText.trim()),
+                    L("Check the spelling or try a new search."))
+                list.isFetching -> CircularProgressIndicator(Modifier.size(28.dp), color = palette.secondaryLabel)
+                list.didFail -> Box(Modifier.clickable { AppScope.launch { list.refresh() } }.padding(16.dp)) {
+                    FeedRetryIcon(L("The community list didn't load. Tap to try again."))
                 }
+                list.activeFilter != null -> EmptyMessage(Icons.Filled.FilterList, L("No Matching Exercises"),
+                    L("No public exercise matches the selected filters."), L("Clear Filters")) { list.setFilter(null) }
+                else -> empty()
             }
         }
     }
@@ -419,21 +401,19 @@ fun CommunityUserProfileScreen(uploaderID: String, username: String, onPlay: (UU
             CommunitySortMenu()
         },
     ) { padding ->
-        if (sections.isEmpty()) {
-            CommunityEmptyState(list, searchText, padding, header) {
+        val isEmpty = sections.isEmpty()
+        ExerciseList(
+            sections = sections,
+            contentPadding = padding,
+            header = header,
+            onSelect = { id, _ -> onPlay(id, sections.flatMap { s -> s.items.map { it.id } }) },
+            onRefresh = { list.refresh() },
+            onLoadMore = if (isEmpty) null else ({ AppScope.launch { list.loadNextPage() } }),
+            loadMoreThreshold = CommunityFeed.pageSize,
+            footer = if (isEmpty) communityEmptyState(list, searchText) {
                 EmptyMessage(Icons.Filled.AccountCircle, L("No Public Exercises"), L("%s has no public exercises right now.", username))
-            }
-        } else {
-            ExerciseList(
-                sections = sections,
-                contentPadding = padding,
-                header = header,
-                onSelect = { id, _ -> onPlay(id, sections.flatMap { s -> s.items.map { it.id } }) },
-                onRefresh = { list.refresh() },
-                onLoadMore = { AppScope.launch { list.loadNextPage() } },
-                loadMoreThreshold = CommunityFeed.pageSize,
-            )
-        }
+            } else null,
+        )
     }
     if (isReporting) CommunityReportSheet(report) { isReporting = false }
 }

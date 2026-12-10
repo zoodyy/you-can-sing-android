@@ -45,7 +45,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.dp
@@ -112,7 +111,7 @@ fun ExerciseIntroScreen(
 
     Screen(
         title = exercise.localizedName,
-        background = palette.cell,
+        background = palette.background,
         actions = {
             if (entries.isNotEmpty()) {
                 IconButton(onClick = { showScore = !showScore },

@@ -1,15 +1,11 @@
 package net.youcansing.learn2sing.screens.home
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -18,6 +14,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.RemoveCircle
+import androidx.compose.material.icons.filled.RemoveCircleOutline
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.Tune
@@ -31,9 +28,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import net.youcansing.learn2sing.i18n.L
 import net.youcansing.learn2sing.model.Routine
@@ -182,15 +177,17 @@ fun ExerciseQueueIntroScreen(
                     onOrderChange(moved)
                 }) { index, exerciseID, handle, _ ->
                     FormCell(isFirst = index == 0, isLast = index == order.lastIndex) {
-                        FormRow(
-                            onClick = onSelect?.let { { it(exerciseID) } },
-                            help = L("Tap to start here instead of at the top. Drag to reorder, or swipe left to leave it out. This is for this run only, and the list itself is left as it is."),
+                        net.youcansing.learn2sing.ui.SwipeActionRow(
+                            onAction = { onOrderChange(order.filter { it != exerciseID }) },
+                            title = L("Remove"), icon = Icons.Filled.RemoveCircleOutline,
                         ) {
-                            RoutineExerciseRowContent(exerciseID, Modifier.weight(1f))
-                            IconButton(onClick = { onOrderChange(order.filter { it != exerciseID }) }, modifier = Modifier.size(32.dp)) {
-                                Icon(Icons.Filled.RemoveCircle, L("Remove"), tint = palette.destructive.copy(alpha = 0.8f))
+                            FormRow(
+                                onClick = onSelect?.let { { it(exerciseID) } },
+                                help = L("Tap to start here instead of at the top. Drag to reorder, or swipe left to leave it out. This is for this run only, and the list itself is left as it is."),
+                            ) {
+                                RoutineExerciseRowContent(exerciseID, Modifier.weight(1f))
+                                DragHandle(handle)
                             }
-                            DragHandle(handle)
                         }
                     }
                 }

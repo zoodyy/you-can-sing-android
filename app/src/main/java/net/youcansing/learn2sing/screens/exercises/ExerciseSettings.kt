@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -180,7 +179,7 @@ fun ExerciseSettingsScreen(id: UUID) {
             return false
         }
         if (!isLongEnough) {
-            warning = L("Too Short to Publish") to L("This exercise lasts %1\$s. A public exercise has to last at least %2\$s, counting all of its repetitions together, so this one stays private.",
+            warning = L("Too Short to Publish") to L("This exercise lasts %s. A public exercise has to last at least %s, counting all of its repetitions together, so this one stays private.",
                 formattedLength(contentLength), formattedLength(minimumPublicDuration))
             return false
         }
@@ -394,7 +393,7 @@ fun ExerciseSettingsScreen(id: UUID) {
     }
     if (isResolvingTooShort) {
         ChoiceDialog(L("Too Short to Stay Public"),
-            L("A public exercise has to last at least %1\$s, counting all of its repetitions together, and your changes bring this one down to %2\$s. Make it private, or undo everything you have changed since you opened its settings.",
+            L("A public exercise has to last at least %s, counting all of its repetitions together, and your changes bring this one down to %s. Make it private, or undo everything you have changed since you opened its settings.",
                 formattedLength(minimumPublicDuration), formattedLength(contentLength)),
             listOf(
                 L("Make Private") to { update { it.copy(visibility = ExerciseVisibility.Private) } },

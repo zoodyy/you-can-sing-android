@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -65,7 +66,7 @@ private enum class RangePhase { LowIntro, LowRecording, HighIntro, HighRecording
 /** Sing your lowest and highest notes, each held for two seconds, to set a custom range. */
 @Composable
 fun VocalRangeTestScreen(onFinish: () -> Unit) {
-    Screen(title = L("Vocal Range Test"), background = palette.cell) { padding ->
+    Screen(title = L("Vocal Range Test"), background = palette.background) { padding ->
         VocalRangeTestContent(onFinish, Modifier.padding(top = padding.calculateTopPadding()))
     }
 }
@@ -199,12 +200,14 @@ fun VocalRangeTestContent(onFinish: () -> Unit, modifier: Modifier = Modifier) {
 @Composable
 private fun Intro(title: String, instruction: String, icon: androidx.compose.ui.graphics.vector.ImageVector, onStart: () -> Unit) {
     Column(Modifier.fillMaxSize()) {
-        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
-            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically)) {
-            Spacer(Modifier.size(80.dp))
-            Icon(icon, null, tint = palette.accent, modifier = Modifier.size(52.dp))
-            Text(title, style = TextStyles.largeTitle, color = palette.label, textAlign = TextAlign.Center)
-            Text(instruction, style = TextStyles.body, color = palette.secondaryLabel, textAlign = TextAlign.Center)
+        // Centred in what the Start button leaves, and scrollable where that isn't enough room.
+        androidx.compose.foundation.layout.BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min = maxHeight),
+                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically)) {
+                Icon(icon, null, tint = palette.accent, modifier = Modifier.size(52.dp))
+                Text(title, style = TextStyles.largeTitle, color = palette.label, textAlign = TextAlign.Center)
+                Text(instruction, style = TextStyles.body, color = palette.secondaryLabel, textAlign = TextAlign.Center)
+            }
         }
         PrimaryButton(L("Start"), onStart, Modifier.fillMaxWidth(),
             help = L("Starts listening. Sing the note asked for and hold it until the ring has gone all the way round."))
