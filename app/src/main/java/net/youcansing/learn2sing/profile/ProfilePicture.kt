@@ -58,14 +58,21 @@ data class ProfilePictureAlignment(val scale: Double = 1.0, val offsetX: Double 
  *  AVIF; Android has no AVIF encoder, so this one writes WebP, which iOS reads as well,
  *  and reads both. */
 @Serializable
-data class ProfilePictureDoc(val full: String, val thumb: String, val alignment: ProfilePictureAlignment? = null)
+data class ProfilePictureDoc(val full: String, val thumb: String, val alignment: ProfilePictureAlignment? = null) {
+    /** Whether both renditions are no bigger than this app ever makes them, with room to
+     *  spare. A picture in another user's public profile that is bigger was not made by
+     *  this app, and isn't decoded. */
+    val isWithinLimits: Boolean
+        get() = full.toByteArray(Charsets.UTF_8).size <= 2 * ProfilePictureCodec.fullBudget &&
+            thumb.toByteArray(Charsets.UTF_8).size <= 2 * ProfilePictureCodec.thumbBudget
+}
 
 object ProfilePictureCodec {
     const val fullMaxPixels = 1024
     const val thumbPixels = 192
     const val maxZoom = 4.0
-    private const val fullBudget = 34_000
-    private const val thumbBudget = 8_000
+    const val fullBudget = 34_000
+    const val thumbBudget = 8_000
     private val qualities = listOf(80, 65, 50, 40, 30, 22)
     // WebP needs a few more steps down than AVIF to fit the same budget.
     private val fullSizes = listOf(1024, 896, 768, 640, 512, 448, 384, 320, 256)
@@ -158,7 +165,7 @@ object ProfilePictureCodec {
 /** This device's own profile picture: the renditions on disk, the decoded images the
  *  screens draw, and the one place that changes either. */
 object ProfilePictureStore {
-    private const val restoreCheckedKey = "profilePictureRestoreChecked"
+    const val restoreCheckedKey = "profilePictureRestoreChecked"
     private lateinit var file: File
 
     var document by mutableStateOf<ProfilePictureDoc?>(null)

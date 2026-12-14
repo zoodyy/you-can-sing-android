@@ -1,5 +1,11 @@
 package net.youcansing.learn2sing.ui
 
+import net.youcansing.learn2sing.i18n.LanguageManager
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.CornerRadius
@@ -167,6 +173,7 @@ fun Form(
 
 @Composable
 fun SectionHeader(text: String, modifier: Modifier = Modifier, help: String? = null,
+                  besideText: (@Composable RowScope.() -> Unit)? = null,
                   trailing: (@Composable RowScope.() -> Unit)? = null) {
     Row(
         modifier
@@ -176,7 +183,13 @@ fun SectionHeader(text: String, modifier: Modifier = Modifier, help: String? = n
             .explain(help),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(text, style = TextStyles.footnote.copy(), color = palette.secondaryLabel, modifier = Modifier.weight(1f))
+        if (besideText != null) {
+            Text(text, style = TextStyles.footnote.copy(), color = palette.secondaryLabel)
+            besideText()
+            androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
+        } else {
+            Text(text, style = TextStyles.footnote.copy(), color = palette.secondaryLabel, modifier = Modifier.weight(1f))
+        }
         trailing?.invoke(this)
     }
 }
@@ -499,6 +512,68 @@ fun SliderRow(
                 val fraction = if (span > 0) ((state.value - state.valueRange.start) / span).coerceIn(0f, 1f) else 0f
                 // The track is laid out between the knob's two end positions; it is drawn out
                 // under the knob at both ends, so it spans the row as iOS's does.
+                Canvas(Modifier.fillMaxWidth().height(4.dp)) {
+                    val overhang = sliderKnob.toPx() / 2
+                    val radius = CornerRadius(size.height / 2)
+                    drawRoundRect(inactive, topLeft = Offset(-overhang, 0f),
+                        size = Size(size.width + 2 * overhang, size.height), cornerRadius = radius)
+                    drawRoundRect(active, topLeft = Offset(-overhang, 0f),
+                        size = Size(overhang + fraction * size.width, size.height), cornerRadius = radius)
+                }
+            },
+        )
+    }
+}
+
+/**
+ * A slider for a setting kept as a share, with its value as a percentage at the end of the
+ * title while a finger is on the slider: always laid out and only faded, so the title never
+ * shifts when it appears. The explanation is on the title only, since holding the slider
+ * still is how a value is read without changing it. Values snap to a thousandth.
+ */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+fun PercentSliderRow(
+    title: String,
+    value: Double,
+    onValueChange: (Double) -> Unit,
+    range: ClosedFloatingPointRange<Double>,
+    help: String? = null,
+) {
+    val interaction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val dragged by interaction.collectIsDraggedAsState()
+    val touched = pressed || dragged
+    val alpha by androidx.compose.animation.core.animateFloatAsState(if (touched) 1f else 0f,
+        androidx.compose.animation.core.tween(200), label = "percent")
+    val locale = LanguageManager.language.locale
+    val format = remember(locale) {
+        java.text.NumberFormat.getPercentInstance(locale).apply { minimumFractionDigits = 1; maximumFractionDigits = 1 }
+    }
+    val percent = format.format(value)
+    Column(Modifier.fillMaxWidth().padding(horizontal = rowHorizontalPadding, vertical = 8.dp)) {
+        Row(Modifier.fillMaxWidth().explain(help), verticalAlignment = Alignment.CenterVertically) {
+            Text(title, style = TextStyles.body, color = palette.label, modifier = Modifier.weight(1f))
+            Text(percent, style = TextStyles.body.copy(fontFeatureSettings = "tnum"), color = palette.secondaryLabel,
+                modifier = Modifier.graphicsLayer { this.alpha = alpha }.clearAndSetSemantics { })
+        }
+        val active = palette.accent
+        val inactive = palette.fill
+        Slider(
+            value = value.toFloat(),
+            onValueChange = { raw ->
+                val snapped = Math.round(raw * 1000.0) / 1000.0
+                if (snapped != value) onValueChange(snapped)
+            },
+            valueRange = range.start.toFloat()..range.endInclusive.toFloat(),
+            interactionSource = interaction,
+            modifier = Modifier.semantics { stateDescription = percent },
+            thumb = {
+                Box(Modifier.size(sliderKnob).shadow(3.dp, CircleShape).background(Color.White, CircleShape))
+            },
+            track = { state ->
+                val span = state.valueRange.endInclusive - state.valueRange.start
+                val fraction = if (span > 0) ((state.value - state.valueRange.start) / span).coerceIn(0f, 1f) else 0f
                 Canvas(Modifier.fillMaxWidth().height(4.dp)) {
                     val overhang = sliderKnob.toPx() / 2
                     val radius = CornerRadius(size.height / 2)

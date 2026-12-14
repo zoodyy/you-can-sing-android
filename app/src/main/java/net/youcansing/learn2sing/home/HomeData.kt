@@ -20,6 +20,7 @@ import net.youcansing.learn2sing.core.AppScope
 import net.youcansing.learn2sing.core.Defaults
 import net.youcansing.learn2sing.core.encodeSorted
 import net.youcansing.learn2sing.model.Exercise
+import net.youcansing.learn2sing.model.RecommendationDifficulty
 import net.youcansing.learn2sing.model.UUIDSerializer
 import net.youcansing.learn2sing.profile.BlockedUsers
 import net.youcansing.learn2sing.profile.ProfileSync
@@ -136,7 +137,13 @@ object BookLessonProgress {
 
 /**
  * The batch of recommended exercises the user is working through, held for twenty
- * minutes after they leave it so coming back finds the same batch.
+ * minutes after they leave it so coming back finds the same batch. Changing how long a
+ * day is, the scale limit or the difficulty range lets go of it once it is closed, and so
+ * does taking one of its exercises off the whitelist.
+ *
+ * A batch the queue screen's time button put together to fill a time of its own keeps
+ * that time for as long as it is held. It also remembers which of its exercises have been
+ * sung through from it, which the queue screen checks off; every new batch starts with none.
  */
 object RecommendationQueue {
     const val holdDurationSeconds = 20 * 60.0
@@ -145,12 +152,27 @@ object RecommendationQueue {
     var order by mutableStateOf<List<UUID>>(emptyList())
         private set
 
+    /** The exercises of the batch played through to the end from "Recommended". */
+    var sung by mutableStateOf<Set<UUID>>(emptySet())
+        private set
+
+    /** The time the queue screen's time button put the batch together to fill, in
+     *  minutes, or null for a batch filling the daily practice time. */
+    var targetMinutes by mutableStateOf<Int?>(null)
+        private set
+
     private var isOpen = false
     private var closedAt: Double? = null
     private var leftForegroundAt: Double? = null
     private var minutes = 0
     private var limitScales = false
+    /** The difficulty range as the setting stood, not the difficulties Auto works out of
+     *  it: those move with the singer's level, which is no reason to let go of a batch. */
+    private var difficulty: RecommendationDifficulty = RecommendationDifficulty.Auto
     private var expiry: Job? = null
+
+    /** The time the batch was put together to fill, in minutes. */
+    val drawnMinutes: Int get() = targetMinutes ?: minutes
 
     @Serializable
     private data class Stored(
@@ -160,7 +182,15 @@ object RecommendationQueue {
         val leftForegroundAt: Double? = null,
         val minutes: Int = 0,
         val limitScales: Boolean = false,
-    )
+        val targetMinutes: Int? = null,
+        val sung: List<@Serializable(with = UUIDSerializer::class) UUID>? = null,
+        val difficultyLowest: Int? = null,
+        val difficultyHighest: Int? = null,
+    ) {
+        val storedDifficulty: RecommendationDifficulty
+            get() = if (difficultyLowest != null && difficultyHighest != null)
+                RecommendationDifficulty.Custom(difficultyLowest, difficultyHighest) else RecommendationDifficulty.Auto
+    }
 
     private fun now() = System.currentTimeMillis() / 1000.0
 
@@ -173,6 +203,9 @@ object RecommendationQueue {
                 leftForegroundAt = it.leftForegroundAt
                 minutes = it.minutes
                 limitScales = it.limitScales
+                difficulty = it.storedDifficulty
+                targetMinutes = it.targetMinutes
+                sung = it.sung?.toSet() ?: emptySet()
             }
         }
         if (isOpen || leftForegroundAt != null) {
@@ -191,19 +224,36 @@ object RecommendationQueue {
         save()
     }
 
-    fun held(minutes: Int, limitScales: Boolean, whitelist: Set<UUID>): List<UUID>? {
+    fun held(minutes: Int, limitScales: Boolean, difficulty: RecommendationDifficulty, whitelist: Set<UUID>): List<UUID>? {
         if (order.isEmpty()) return null
         if (isOpen) return order
         val closedAt = closedAt ?: return null
         if (now() >= closedAt + holdDurationSeconds || minutes != this.minutes ||
-            limitScales != this.limitScales || !order.all { it in whitelist }) return null
+            limitScales != this.limitScales || difficulty != this.difficulty || !order.all { it in whitelist }) return null
         return order
     }
 
-    fun hold(batch: List<UUID>, minutes: Int, limitScales: Boolean) {
+    /**
+     * Hold on to `batch`, drawn under `minutes`, `limitScales` and `difficulty` and put
+     * together to fill `targetMinutes` (null: `minutes` itself). `isNew` is false only
+     * for the batch already held, opened again, which keeps what has been sung of it.
+     */
+    fun hold(batch: List<UUID>, minutes: Int, limitScales: Boolean, difficulty: RecommendationDifficulty,
+             targetMinutes: Int?, isNew: Boolean) {
         this.minutes = minutes
         this.limitScales = limitScales
+        this.difficulty = difficulty
+        this.targetMinutes = targetMinutes
+        if (isNew) sung = emptySet()
         if (order != batch) order = batch
+        save()
+    }
+
+    /** A run of `id` played through to the end from a screen opened from "Recommended":
+     *  checked off on the queue screen, if it is in the batch. */
+    fun markSung(id: UUID) {
+        if (id !in order || id in sung) return
+        sung = sung + id
         save()
     }
 
@@ -219,6 +269,8 @@ object RecommendationQueue {
         isOpen = false
         closedAt = null
         order = emptyList()
+        targetMinutes = null
+        sung = emptySet()
         save()
         scheduleExpiry()
     }
@@ -253,12 +305,17 @@ object RecommendationQueue {
         if (isOpen || closedAt == null || order.isEmpty() || now() < closedAt + holdDurationSeconds) return
         this.closedAt = null
         order = emptyList()
+        targetMinutes = null
+        sung = emptySet()
         save()
     }
 
     private fun save() {
         Defaults.set(storageKey, encodeSorted(Stored.serializer(),
-            Stored(order, isOpen, closedAt, leftForegroundAt, minutes, limitScales)))
+            Stored(order, isOpen, closedAt, leftForegroundAt, minutes, limitScales, targetMinutes,
+                sung.takeIf { it.isNotEmpty() }?.sortedBy { it.toString().uppercase() },
+                (difficulty as? RecommendationDifficulty.Custom)?.lowest,
+                (difficulty as? RecommendationDifficulty.Custom)?.highest)))
     }
 }
 

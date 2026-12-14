@@ -24,6 +24,11 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Piano
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -66,13 +71,23 @@ import net.youcansing.learn2sing.model.contentDuration
 import net.youcansing.learn2sing.model.hiPitch
 import net.youcansing.learn2sing.model.isSamePublicName
 import net.youcansing.learn2sing.model.loPitch
-import net.youcansing.learn2sing.model.maxSpeedPerRepeat
+import net.youcansing.learn2sing.model.ExerciseLimits
+import net.youcansing.learn2sing.model.PatternExtent
+import net.youcansing.learn2sing.model.TextLimit
+import net.youcansing.learn2sing.model.fitsLength
+import net.youcansing.learn2sing.model.lengthAllowance
+import net.youcansing.learn2sing.model.limited
+import net.youcansing.learn2sing.model.mostRepeats
+import net.youcansing.learn2sing.model.tempoMax
+import net.youcansing.learn2sing.model.tempoMin
 import net.youcansing.learn2sing.model.minimumPublicDuration
 import net.youcansing.learn2sing.model.timeline
 import net.youcansing.learn2sing.profile.AccountBlock
 import net.youcansing.learn2sing.profile.UserProfile
 import net.youcansing.learn2sing.screens.AppNavigation
 import net.youcansing.learn2sing.screens.ExerciseRoute
+import net.youcansing.learn2sing.screens.playback.PlaybackTimeline
+import net.youcansing.learn2sing.screens.playback.PlaybackTimelineMark
 import net.youcansing.learn2sing.screens.playback.SceneLayout
 import net.youcansing.learn2sing.screens.playback.ScenePaints
 import net.youcansing.learn2sing.screens.playback.collapsingPreviewCrop
@@ -113,6 +128,7 @@ private class SettingsSession(
     val openState: Exercise,
     val openNotes: List<MIDINote>,
     val openLabels: List<MIDIText>,
+    val openGhosts: List<MIDINote>,
     val openDates: ExerciseTimestamps?,
     val wasWithinLengthRuleOnOpen: Boolean,
 )
@@ -130,16 +146,76 @@ fun ExerciseSettingsScreen(id: UUID) {
     ExerciseStore.patternRevision
     val pattern = ExerciseStore.notes(id)
     val labels = ExerciseStore.texts(id)
+    val ghosts = ExerciseStore.ghosts(id)
+    // Staged, so a keystroke doesn't write out the whole library (see `ExerciseStore.stage`).
     fun update(transform: (Exercise) -> Exercise) {
         val current = ExerciseStore.exercise(id) ?: return
-        ExerciseStore.update(transform(current))
+        ExerciseStore.stage(transform(current))
+    }
+
+    // Every value the repetition fields and the tempo slider set is held inside its
+    // limit (see ExerciseLimits), and the exercise may last at most half an hour: a
+    // change that would take it past that goes only as far as keeps it within, and a
+    // toast says why. One already longer may still be changed, but not made longer.
+    val extent = PatternExtent(pattern, ghosts, labels)
+    fun showLengthLimit() = ToastCenter.show(L("Exercises Can Last Up to %d Minutes", ExerciseLimits.maxDurationMinutes), Icons.Filled.Warning)
+    fun fittingLength(current: Exercise, from: Int, to: Int, with: (Exercise, Int) -> Exercise): Int {
+        val allowance = current.lengthAllowance(extent)
+        val fitted = ExerciseLimits.furthest(from, to) { with(current, it).fitsLength(extent, allowance) }
+        if (fitted != to) showLengthLimit()
+        return fitted
+    }
+    fun setRepeatCount(proposed: Int) {
+        val current = ExerciseStore.exercise(id) ?: return
+        var target = proposed.coerceIn(ExerciseLimits.repeatCount.first, ExerciseLimits.repeatCount.last)
+        val most = mostRepeats(extent.items)
+        if (target > most && target > current.repeatCount) {
+            target = max(current.repeatCount, most)
+            ToastCenter.show(L("Too Many Notes"), Icons.Filled.Warning)
+        }
+        val value = fittingLength(current, current.repeatCount, target) { e, v -> e.copy(repeatCount = v) }
+        update { it.copy(repeatCount = value, switchDirectionAfter = it.switchDirectionAfter.coerceIn(0, max(0, value - 1))) }
+    }
+    fun setSpeedPerRepeat(proposed: Int) {
+        val current = ExerciseStore.exercise(id) ?: return
+        val target = proposed.coerceIn(ExerciseLimits.speedPerRepeat.first, ExerciseLimits.speedPerRepeat.last)
+        val value = fittingLength(current, current.speedPerRepeat, target) { e, v -> e.copy(speedPerRepeat = v) }
+        update { it.copy(speedPerRepeat = value) }
+    }
+    fun setBeatsBetweenReps(proposed: Double) {
+        val current = ExerciseStore.exercise(id) ?: return
+        val target = if (proposed.isFinite()) proposed.coerceIn(0.0, ExerciseLimits.beatsBetweenRepsMax) else 0.0
+        val allowance = current.lengthAllowance(extent)
+        if (current.copy(beatsBetweenReps = target).fitsLength(extent, allowance)) {
+            update { it.copy(beatsBetweenReps = target) }
+            return
+        }
+        val hundredths = ExerciseLimits.furthest(floor(current.beatsBetweenReps * 100).toInt(), floor(target * 100).toInt()) {
+            current.copy(beatsBetweenReps = it / 100.0).fitsLength(extent, allowance)
+        }
+        update { it.copy(beatsBetweenReps = max(current.beatsBetweenReps, hundredths / 100.0)) }
+        showLengthLimit()
+    }
+    fun setTempo(proposed: Double) {
+        val current = ExerciseStore.exercise(id) ?: return
+        val target = if (proposed.isFinite()) proposed.coerceIn(tempoMin, tempoMax) else current.bpm
+        val allowance = current.lengthAllowance(extent)
+        if (current.copy(bpm = target).fitsLength(extent, allowance)) {
+            update { it.copy(bpm = target) }
+            return
+        }
+        val slowest = ExerciseLimits.furthest(kotlin.math.ceil(current.bpm).toInt(), floor(target).toInt()) {
+            current.copy(bpm = it.toDouble()).fitsLength(extent, allowance)
+        }
+        if (min(current.bpm, slowest.toDouble()) != current.bpm) update { it.copy(bpm = min(current.bpm, slowest.toDouble())) }
+        showLengthLimit()
     }
 
     val returning = remember(id) { sessions.containsKey(id) }
     val session = remember(id) {
         sessions.getOrPut(id) {
             SettingsSession(
-                exercise, pattern, labels, ExerciseDates.timestamps(id),
+                exercise, pattern, labels, ExerciseStore.ghosts(id), ExerciseDates.timestamps(id),
                 exercise.visibility != ExerciseVisibility.Public || clearsMinimumPublicDuration(exercise.contentDuration(pattern)),
             )
         }
@@ -151,7 +227,10 @@ fun ExerciseSettingsScreen(id: UUID) {
     var isResolvingTooShort by remember { mutableStateOf(false) }
     var isPublishing by remember { mutableStateOf(false) }
 
-    val contentLength = exercise.contentDuration(pattern)
+    // Worked out again only when something it depends on changes, not on every keystroke
+    // in the name or the description.
+    val drawnExercise = exercise.copy(name = "", details = "")
+    val contentLength = remember(drawnExercise, pattern) { exercise.contentDuration(pattern) }
     val isLongEnough = clearsMinimumPublicDuration(contentLength)
 
     fun enforcePublicMinimumLength() {
@@ -217,8 +296,11 @@ fun ExerciseSettingsScreen(id: UUID) {
             val ex = ExerciseStore.exercise(id)
             if (ex != null && session.wasWithinLengthRuleOnOpen && ex.visibility == ExerciseVisibility.Public &&
                 !clearsMinimumPublicDuration(ex.contentDuration(ExerciseStore.notes(id)))) {
-                ExerciseStore.update(ex.copy(visibility = ExerciseVisibility.Private))
+                ExerciseStore.stage(ex.copy(visibility = ExerciseVisibility.Private))
             }
+            // Last, so it takes that along too: left or covered by the MIDI editor, this
+            // screen hands the exercise to screens that only redraw when the store saves.
+            ExerciseStore.publishStagedEdits()
             if (nav.routes.none { it == ExerciseRoute.Settings(id) }) sessions.remove(id)
         }
     }
@@ -241,8 +323,8 @@ fun ExerciseSettingsScreen(id: UUID) {
                     row {
                         var name by remember { mutableStateOf(exercise.name) }
                         TextFieldRow(name, {
-                            name = it
-                            update { e -> e.copy(name = it) }
+                            name = it.limited(TextLimit.exerciseName)
+                            update { e -> e.copy(name = name) }
                         }, L("Name"), help = L("What this exercise is called in your lists."),
                             modifier = Modifier.onFocusChanged { if (!it.isFocused) demoteIfNameTaken() })
                     }
@@ -251,8 +333,8 @@ fun ExerciseSettingsScreen(id: UUID) {
                     row {
                         var details by remember { mutableStateOf(exercise.details) }
                         TextFieldRow(details, {
-                            details = it
-                            update { e -> e.copy(details = it) }
+                            details = it.limited(TextLimit.exerciseDetails)
+                            update { e -> e.copy(details = details) }
                         }, L("Shown before the exercise starts"), singleLine = false, minLines = 3,
                             help = L("Your note on what to do, shown on the screen before the exercise starts."))
                     }
@@ -265,23 +347,12 @@ fun ExerciseSettingsScreen(id: UUID) {
                         }
                     }
                 }
-                section(L("Pitch")) {
-                    row {
-                        val s = exercise.pitchShift
-                        val unit = if (abs(s) == 1) L("semitone") else L("semitones")
-                        StepperRow(L("Transpose"), "${if (s > 0) "+" else ""}$s $unit",
-                            onDecrement = { update { it.copy(pitchShift = max(-24, it.pitchShift - 1)) } },
-                            onIncrement = { update { it.copy(pitchShift = min(24, it.pitchShift + 1)) } },
-                            canDecrement = s > -24, canIncrement = s < 24,
-                            help = L("Moves every note of the exercise up or down by this many semitones. 12 is a whole octave."))
-                    }
-                }
                 section(L("Tempo")) {
                     row {
                         SliderRow(
                             value = exercise.bpm.toFloat(),
-                            onValueChange = { v -> update { it.copy(bpm = Math.round(v).toDouble()) } },
-                            range = 40f..240f,
+                            onValueChange = { v -> setTempo(Math.round(v).toDouble()) },
+                            range = tempoMin.toFloat()..tempoMax.toFloat(),
                             title = L("Tempo"),
                             valueText = L("%d BPM", exercise.bpm.toInt()),
                             help = L("How fast the exercise is played, in beats per minute."),
@@ -294,8 +365,7 @@ fun ExerciseSettingsScreen(id: UUID) {
                         NumberRow(L("Repeat"), exercise.repeatCount.toString(), L("time(s)"),
                             L("How many times the pattern is played in a row."), signed = false,
                             onCommit = { text ->
-                                val value = max(1, text.toIntOrNull() ?: exercise.repeatCount)
-                                update { it.copy(repeatCount = value, switchDirectionAfter = it.switchDirectionAfter.coerceIn(0, max(0, value - 1))) }
+                                setRepeatCount(max(1, text.toIntOrNull() ?: exercise.repeatCount))
                                 enforcePublicMinimumLength()
                             })
                     }
@@ -304,7 +374,7 @@ fun ExerciseSettingsScreen(id: UUID) {
                             NumberRow(L("Transpose per repetition"), exercise.transposePerRepeat.toString(), L("semitone(s)"),
                                 L("Each repetition starts this many semitones above the one before it. A negative value works downward."),
                                 signed = true, onCommit = { text ->
-                                    text.toIntOrNull()?.let { v -> update { it.copy(transposePerRepeat = v) } }
+                                    text.toIntOrNull()?.let { v -> update { it.copy(transposePerRepeat = v.coerceIn(ExerciseLimits.transposePerRepeat.first, ExerciseLimits.transposePerRepeat.last)) } }
                                 })
                         }
                         if (exercise.repeatCount > 2 && exercise.transposePerRepeat != 0) {
@@ -320,7 +390,7 @@ fun ExerciseSettingsScreen(id: UUID) {
                             NumberRow(L("Speed up per repetition"), exercise.speedPerRepeat.toString(), L("BPM"),
                                 L("Each repetition is played this many BPM faster than the one before it. A negative value slows it down."),
                                 signed = true, onCommit = { text ->
-                                    text.toIntOrNull()?.let { v -> update { it.copy(speedPerRepeat = v.coerceIn(-maxSpeedPerRepeat, maxSpeedPerRepeat)) } }
+                                    text.toIntOrNull()?.let { v -> setSpeedPerRepeat(v) }
                                     enforcePublicMinimumLength()
                                 })
                         }
@@ -329,10 +399,21 @@ fun ExerciseSettingsScreen(id: UUID) {
                             NumberRow(L("Time between reps"), if (between == floor(between)) between.toLong().toString() else between.toString(),
                                 L("beat(s)"), L("Silent beats left between one repetition and the next, to breathe in."),
                                 signed = false, decimal = true, onCommit = { text ->
-                                    text.replace(',', '.').toDoubleOrNull()?.let { v -> update { it.copy(beatsBetweenReps = max(0.0, v)) } }
+                                    text.replace(',', '.').toDoubleOrNull()?.let { v -> setBeatsBetweenReps(v) }
                                     enforcePublicMinimumLength()
                                 })
                         }
+                    }
+                }
+                section(L("Pitch")) {
+                    row {
+                        val s = exercise.pitchShift
+                        val unit = if (abs(s) == 1) L("semitone") else L("semitones")
+                        StepperRow(L("Transpose"), "${if (s > 0) "+" else ""}$s $unit",
+                            onDecrement = { update { it.copy(pitchShift = max(ExerciseLimits.pitchShift.first, it.pitchShift - 1)) } },
+                            onIncrement = { update { it.copy(pitchShift = min(ExerciseLimits.pitchShift.last, it.pitchShift + 1)) } },
+                            canDecrement = s > ExerciseLimits.pitchShift.first, canIncrement = s < ExerciseLimits.pitchShift.last,
+                            help = L("Moves every note of the exercise up or down by this many semitones. 12 is a whole octave."))
                     }
                 }
                 if (!ExerciseStore.isBundled(id)) {
@@ -369,7 +450,8 @@ fun ExerciseSettingsScreen(id: UUID) {
             }
             if (pattern.isNotEmpty()) {
                 Box(Modifier.padding(top = padding.calculateTopPadding()).fillMaxWidth().background(palette.groupedBackground)) {
-                    ExercisePlaybackPreview(exercise, pattern, labels, previewWidth, previewSize, scrollOffset)
+                    ExercisePlaybackPreview(drawnExercise, pattern, labels, ghosts, previewWidth, previewSize, scrollOffset,
+                        onTap = { nav.push(ExerciseRoute.Edit(id)) })
                 }
             }
         }
@@ -398,8 +480,10 @@ fun ExerciseSettingsScreen(id: UUID) {
             listOf(
                 L("Make Private") to { update { it.copy(visibility = ExerciseVisibility.Private) } },
                 L("Undo My Changes") to {
-                    ExerciseStore.restorePattern(session.openNotes, session.openLabels, id)
-                    ExerciseStore.update(session.openState)
+                    ExerciseStore.restorePattern(session.openNotes, session.openLabels, session.openGhosts, id)
+                    ExerciseStore.stage(session.openState)
+                    ExerciseStore.publishStagedEdits()
+                    // After that write, which stamps the exercise as edited like any other.
                     ExerciseDates.restore(session.openDates, id)
                 },
             ),
@@ -449,14 +533,19 @@ private fun NumberRow(title: String, value: String, unit: String, help: String, 
 /**
  * The exercise as it will play, drawn above its settings with every setting applied, and
  * shrinking to the band its notes are in as the form scrolls up. Drag it sideways to look
- * further along.
+ * further along; a tap opens the MIDI editor, the same as the "Edit MIDI" row.
+ *
+ * `exercise` is best passed without its name and description (which aren't drawn), so a
+ * keystroke in either field neither lays the timeline out again nor redraws it.
  */
 @Composable
-fun ExercisePlaybackPreview(exercise: Exercise, pattern: List<MIDINote>, labels: List<MIDIText>,
-                            width: androidx.compose.ui.unit.Dp, fullHeight: androidx.compose.ui.unit.Dp, scrollOffset: Float) {
+fun ExercisePlaybackPreview(exercise: Exercise, pattern: List<MIDINote>, labels: List<MIDIText>, ghosts: List<MIDINote>,
+                            width: androidx.compose.ui.unit.Dp, fullHeight: androidx.compose.ui.unit.Dp, scrollOffset: Float,
+                            onTap: () -> Unit, help: String? = null) {
     val vocalRangeRaw by stringPref(VocalRange.storageKey, "")
-    val timeline = remember(exercise, pattern, labels, vocalRangeRaw) {
-        exercise.timeline(pattern, labels, VocalRange.from(vocalRangeRaw))
+    // Held rather than worked out per frame: a much repeated exercise is thousands of notes.
+    val timeline = remember(exercise, pattern, labels, ghosts, vocalRangeRaw) {
+        exercise.timeline(pattern, labels, ghosts, vocalRange = VocalRange.from(vocalRangeRaw))
     }
     val visuals = remember { VisualSettings.current.copy(showRepetitionCounter = true, repetitionCounterPosition = RepetitionCounterPosition.BottomRight) }
     val density = LocalDensity.current
@@ -467,42 +556,56 @@ fun ExercisePlaybackPreview(exercise: Exercise, pattern: List<MIDINote>, labels:
     val keyboardWidth = if (visuals.showKeyboard) playbackKeyboardWidth * d else 0f
     val beatPx = (playbackBeatWidth * d * visuals.horizontalZoom).toFloat()
     val playheadX = widthPx / 3
+    // Points per semitone, as playback works it out, including its zoom-out for a
+    // repetition too tall to fit, against the preview at its full height.
     val rowHeight = run {
         val base = (heightPx / (hiPitch - loPitch + 1) * visuals.verticalZoom).toFloat()
-        if (!visuals.followNotesVertically || timeline.maxExtent <= 0) base
-        else min(base, ((heightPx / 2) / (timeline.maxExtent + 1)).toFloat())
+        if (timeline.maxExtent <= 0) base else min(base, ((heightPx / 2) / (timeline.maxExtent + 1)).toFloat())
     }
     var first = Double.POSITIVE_INFINITY
     var last = Double.NEGATIVE_INFINITY
     timeline.notes.forEach { first = min(first, it.beat); last = max(last, it.beat + it.length) }
+    timeline.ghosts.forEach { first = min(first, it.beat); last = max(last, it.beat + it.length) }
     timeline.texts.forEach { first = min(first, it.centreBeat); last = max(last, it.centreBeat) }
     if (first > last) { first = 0.0; last = 0.0 }
     fun clamped(beat: Double) = min(max(beat, first), last)
-    val framedBeat = (timeline.notes.minOfOrNull { it.beat } ?: first) + (playheadX - keyboardWidth) / beatPx
+    // The opening framing: the first note (or a ghost note ahead of it) against the
+    // left-hand edge of the note area.
+    val firstNote = (timeline.notes.asSequence() + timeline.ghosts.asSequence()).minOfOrNull { it.beat } ?: first
+    val framedBeat = firstNote + (playheadX - keyboardWidth) / beatPx
     var draggedBeat by remember { mutableStateOf<Double?>(null) }
     val beat = clamped(draggedBeat ?: framedBeat)
 
+    // The centre of the repetition the playhead is in, as during playback, eased across
+    // the first beat of each repetition rather than against the clock.
     fun centerPitch(at: Double): Double {
         val centers = timeline.centers
-        if (!visuals.followNotesVertically || centers.isEmpty()) return (hiPitch + loPitch) / 2.0
+        if (centers.isEmpty()) return (hiPitch + loPitch) / 2.0
         val index = min(centers.size - 1, timeline.repeats.index(at))
         val previous = centers[max(0, index - 1)]
         val t = min(max(at - timeline.repeats.starts[index], 0.0), 1.0)
         return previous + (centers[index] - previous) * (t * t * (3 - 2 * t))
     }
 
-    val (bandTop, bandBottom) = if (visuals.followNotesVertically && timeline.centers.isNotEmpty()) {
+    // The strip the exercise is drawn in plus a row either side, and the timeline's room
+    // under it while that is on: what the preview collapses down to.
+    val below = if (visuals.showTimeline) PlaybackTimeline.footprint * d else 0f
+    val (bandTop, bandBottom) = if (timeline.centers.isNotEmpty()) {
         val half = ((timeline.maxExtent + 1.5) * rowHeight).toFloat()
-        heightPx / 2 - half to heightPx / 2 + half
+        heightPx / 2 - half to heightPx / 2 + half + below
     } else {
         val center = (hiPitch + loPitch) / 2.0
         fun y(pitch: Double) = (heightPx / 2 - (pitch - center) * rowHeight).toFloat()
-        val pitches = timeline.notes.map { it.pitch.toDouble() } + timeline.texts.map { it.pitch.toDouble() }
-        if (pitches.isEmpty()) 0f to heightPx else y(pitches.max() + 1.5) to y(pitches.min() - 1.5)
+        val pitches = timeline.notes.map { it.pitch.toDouble() } + timeline.texts.map { it.pitch.toDouble() } +
+            timeline.ghosts.map { it.pitch.toDouble() }
+        if (pitches.isEmpty()) 0f to heightPx else y(pitches.max() + 1.5) to y(pitches.min() - 1.5) + below
     }
     val (cropTop, cropBottom) = collapsingPreviewCrop(heightPx, bandTop, bandBottom, scrollOffset, 44 * d)
     val visibleHeight = with(density) { (heightPx - cropTop - cropBottom).toDp() }
-    val totalReps = max(1, exercise.repeatCount)
+    // The repetitions the timeline laid out, which may be fewer than asked for.
+    val totalReps = max(1, timeline.repeats.count)
+    val timelineSpan = remember(timeline) { PlaybackTimeline.span(timeline.notes, timeline.ghosts) }
+    val currentOnTap by androidx.compose.runtime.rememberUpdatedState(onTap)
 
     Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp), contentAlignment = Alignment.Center) {
         Box(
@@ -512,24 +615,39 @@ fun ExercisePlaybackPreview(exercise: Exercise, pattern: List<MIDINote>, labels:
                 .background(Color.Black)
                 .border(1.dp, Color.White.copy(alpha = 0.15f), RoundedCornerShape(12.dp))
                 .pointerInput(timeline) {
-                    var anchor = 0.0
-                    var moved = 0f
-                    detectHorizontalDragGestures(
-                        onDragStart = { anchor = beat; moved = 0f },
-                    ) { change, amount ->
-                        change.consume()
-                        moved += amount
-                        draggedBeat = clamped(anchor - moved / beatPx)
+                    // One finger drags the exercise past the playhead, measured from the
+                    // beat the drag started at; one that ends where it began is a tap.
+                    val slop = 10 * d
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val anchor = beat
+                        var moved = Offset.Zero
+                        var dragging = false
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) {
+                                if (!dragging && moved.getDistance() < slop) currentOnTap()
+                                break
+                            }
+                            moved += change.positionChange()
+                            if (!dragging && moved.getDistance() >= slop) dragging = true
+                            if (dragging) {
+                                change.consume()
+                                draggedBeat = clamped(anchor - moved.x / beatPx)
+                            }
+                        }
                     }
                 }
-                .explain(L("This exercise as it will play, with the settings below already applied. Drag it sideways to look further along."))
+                .explain(help ?: L("This exercise as it will play, with the settings below already applied. Drag it sideways to look further along, or tap it to open the note editor."))
         ) {
             Canvas(Modifier.cropped(widthPx.toInt(), heightPx.toInt(), cropTop)) {
                 val layout = SceneLayout(size, keyboardWidth, rowHeight, beatPx, playheadX, centerPitch(beat))
                 val repetition = if (totalReps > 1 && timeline.repeats.count > 0)
                     (min(totalReps - 1, timeline.repeats.index(beat)) + 1) to totalReps else null
+                val mark = if (visuals.showTimeline) PlaybackTimelineMark(PlaybackTimeline.progress(beat, timelineSpan)) else null
                 drawPlaybackScene(layout, beat, timeline.notes, timeline.texts, Path(), null, visuals, paints, d,
-                    repetition, cropTop, cropBottom, 0f, timeline.repeats)
+                    repetition, cropTop, cropBottom, 0f, timeline.repeats, ghosts = timeline.ghosts, timeline = mark)
             }
         }
     }

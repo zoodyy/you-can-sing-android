@@ -117,7 +117,6 @@ object VisualKeys {
     const val noteRoundness = "vis_noteRoundness"
     const val verticalZoom = "vis_verticalZoom"
     const val horizontalZoom = "vis_horizontalZoom"
-    const val followVertical = "vis_followVertical"
     const val showLines = "vis_showHorizontalLines"
     const val background = "vis_backgroundColor"
     const val showKeyboard = "vis_showKeyboard"
@@ -135,14 +134,15 @@ object VisualKeys {
     const val hideUnusedDots = "vis_hideUnusedDots"
     const val showRepetitionCounter = "vis_showRepetitionCounter"
     const val repetitionCounterPosition = "vis_repetitionCounterPosition"
-    const val hideTabBar = "vis_hideTabBar"
+    const val showTimeline = "vis_showTimeline"
+    const val timelineColor = "vis_timelineColor"
 
     val all = listOf(
         noteColor, playingNoteColor, noteRoundness, verticalZoom, horizontalZoom,
-        followVertical, showLines, background, showKeyboard, showPitches,
+        showLines, background, showKeyboard, showPitches,
         autoPitchNameColor, pitchNameColor, textColor, textFont, singerSize, singerInnerColor,
         singerOuterColor, singerLineColor, playheadColor, playheadStyle, hideUnusedDots,
-        showRepetitionCounter, repetitionCounterPosition, hideTabBar,
+        showRepetitionCounter, repetitionCounterPosition, showTimeline, timelineColor,
     )
 }
 
@@ -152,7 +152,6 @@ object VisualDefaults {
     const val noteRoundness = 0.2
     const val verticalZoom = 1.0
     const val horizontalZoom = 1.0
-    const val followVertical = false
     const val showLines = true
     const val background = "#0E0E14"
     const val showKeyboard = true
@@ -170,7 +169,10 @@ object VisualDefaults {
     const val hideUnusedDots = false
     const val showRepetitionCounter = false
     val repetitionCounterPosition = RepetitionCounterPosition.BottomRight.raw
-    const val hideTabBar = false
+    const val showTimeline = false
+    /** The accent, opaque: what a timeline is drawn in until it is given a colour of its
+     *  own (the settings screen starts it at the note colour). */
+    const val timelineColor = "#CD49FDFF"
 }
 
 object MenuVisualKeys {
@@ -194,7 +196,6 @@ data class VisualSettings(
     val noteRoundness: Double,
     val verticalZoom: Double,
     val horizontalZoom: Double,
-    val followNotesVertically: Boolean,
     val showHorizontalLines: Boolean,
     val backgroundColor: Color,
     val showKeyboard: Boolean,
@@ -212,7 +213,8 @@ data class VisualSettings(
     val hideUnusedDots: Boolean,
     val showRepetitionCounter: Boolean,
     val repetitionCounterPosition: RepetitionCounterPosition,
-    val hideTabBar: Boolean = false,
+    val showTimeline: Boolean = VisualDefaults.showTimeline,
+    val timelineColor: Color = colorFromHex(VisualDefaults.timelineColor),
 ) {
     companion object {
         /** The current settings read straight from the store. */

@@ -1,5 +1,9 @@
 package net.youcansing.learn2sing.ui
 
+import androidx.compose.runtime.setValue
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import android.icu.text.MeasureFormat
 import android.icu.util.Measure
 import android.icu.util.MeasureUnit
@@ -156,10 +160,43 @@ object Durations {
     fun clamp(value: Int, low: Int, high: Int) = min(max(value, low), high)
 }
 
-/** A navigation title that turns into an accent "Reordering" — popping in — while a row of
- *  the list under it is being dragged. */
+/** An exercise's length as the intro screen and the Exercises tab's length filter write
+ *  it, "1 min 15 sec": with its seconds, since one exercise is short enough that "1 min"
+ *  would hide most of a minute. Units that are zero are left out (iOS's condensed
+ *  abbreviated units style). */
+object ExerciseLength {
+    fun text(seconds: Int, locale: Locale = LanguageManager.language.locale): String {
+        val format = MeasureFormat.getInstance(locale, MeasureFormat.FormatWidth.SHORT)
+        val s = max(0, seconds)
+        val parts = listOf(
+            Measure(s / 3600, MeasureUnit.HOUR),
+            Measure((s % 3600) / 60, MeasureUnit.MINUTE),
+            Measure(s % 60, MeasureUnit.SECOND),
+        ).filter { it.number.toInt() != 0 }
+        if (parts.isEmpty()) return format.format(Measure(0, MeasureUnit.SECOND))
+        return parts.joinToString(" ") { format.format(it) }
+    }
+
+    /** A range of lengths, both ends written as above. */
+    fun text(range: IntRange, locale: Locale = LanguageManager.language.locale): String =
+        "${text(range.first, locale)} \u2013 ${text(range.last, locale)}"
+}
+
+/** What a tab's title opens: the tab's settings, and its "Edit Categories" where it has one. */
+class TabTitleMenu(
+    val settingsTitle: String,
+    val settingsScreen: net.youcansing.learn2sing.screens.settings.SettingsScreenID,
+    val explanation: String,
+    val editCategories: (() -> Unit)? = null,
+)
+
+/**
+ * A navigation title that turns into an accent "Reordering" — popping in — while a row of
+ * the list under it is being dragged. With a `menu`, the title has a small chevron beside
+ * it and opens a menu: the tab's settings, and "Edit Categories" where the tab has one.
+ */
 @Composable
-fun ReorderableTitle(title: String, isDragging: Boolean) {
+fun ReorderableTitle(title: String, isDragging: Boolean, menu: TabTitleMenu? = null) {
     val titleAlpha by androidx.compose.animation.core.animateFloatAsState(if (isDragging) 0f else 1f,
         androidx.compose.animation.core.tween(150), label = "title")
     val scale = androidx.compose.runtime.remember { androidx.compose.animation.core.Animatable(0.4f) }
@@ -170,8 +207,50 @@ fun ReorderableTitle(title: String, isDragging: Boolean) {
             scale.animateTo(1f, androidx.compose.animation.core.spring(dampingRatio = 0.5f, stiffness = 400f))
         }
     }
+    var open by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
     Box(contentAlignment = Alignment.CenterStart) {
-        Text(title, style = TextStyles.headline, color = palette.label, modifier = Modifier.alpha(titleAlpha))
+        if (menu == null) {
+            Text(title, style = TextStyles.headline, color = palette.label, modifier = Modifier.alpha(titleAlpha))
+        } else {
+            Box {
+                androidx.compose.foundation.layout.Row(
+                    Modifier
+                        .alpha(titleAlpha)
+                        .clip(androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
+                        .clickable(enabled = !isDragging) { open = true }
+                        .explain(menu.explanation)
+                        .padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(title, style = TextStyles.headline, color = palette.label, maxLines = 1)
+                    Box(
+                        Modifier
+                            .padding(start = 7.dp)
+                            .size(17.dp)
+                            .background(palette.fill, androidx.compose.foundation.shape.CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Filled.KeyboardArrowDown, null,
+                            tint = palette.secondaryLabel, modifier = Modifier.size(14.dp))
+                    }
+                }
+                androidx.compose.material3.DropdownMenu(open, { open = false }) {
+                    androidx.compose.material3.DropdownMenuItem(
+                        text = { Text(menu.settingsTitle) },
+                        leadingIcon = { androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Filled.Settings, null) },
+                        onClick = {
+                            open = false
+                            net.youcansing.learn2sing.screens.AppNavigation.openSettings(menu.settingsScreen)
+                        })
+                    menu.editCategories?.let { edit ->
+                        androidx.compose.material3.DropdownMenuItem(
+                            text = { Text(net.youcansing.learn2sing.i18n.L("Edit Categories")) },
+                            leadingIcon = { androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Filled.Edit, null) },
+                            onClick = { open = false; edit() })
+                    }
+                }
+            }
+        }
         Text(net.youcansing.learn2sing.i18n.L("Reordering"), style = TextStyles.headline, color = palette.accent,
             modifier = Modifier
                 .alpha(1f - titleAlpha)

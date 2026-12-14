@@ -3,7 +3,6 @@ package net.youcansing.learn2sing.profile
 import android.content.Context
 import kotlinx.serialization.Serializable
 import net.youcansing.learn2sing.audio.AudioRouteManager
-import net.youcansing.learn2sing.audio.CustomInstrumentStore
 import net.youcansing.learn2sing.community.CommunityFeed
 import net.youcansing.learn2sing.community.CommunitySort
 import net.youcansing.learn2sing.community.DeviceIdentifier
@@ -20,6 +19,7 @@ import net.youcansing.learn2sing.model.ExerciseTimestamps
 import net.youcansing.learn2sing.model.FavouriteDisplay
 import net.youcansing.learn2sing.model.Instrument
 import net.youcansing.learn2sing.model.PitchDetection
+import net.youcansing.learn2sing.model.RecommendationDifficulty
 import net.youcansing.learn2sing.model.RecommendedExercises
 import net.youcansing.learn2sing.model.Routine
 import net.youcansing.learn2sing.model.ScoreTargetWindow
@@ -61,14 +61,35 @@ data class UserProfile(
     val favourites: List<@Serializable(with = UUIDSerializer::class) UUID>? = null,
     /** Every exercise's scores, `[t₀, s₀, t₁, s₁, …]`, keyed by exercise UUID string. */
     val scores: Map<String, List<Long>>? = null,
-    /** `[d₀, s₀, d₁, s₁, …]` — the practice calendar. */
+    /** Where the runs in `scores` were started from, under the same exercise UUID
+     *  strings: each run's second to the place (see `RunSource`). For the developer's
+     *  statistics; read leniently, so kept as raw JSON. */
+    val scoreSources: kotlinx.serialization.json.JsonElement? = null,
+    /** `[d₀, s₀, d₁, s₁, …]` — the time spent singing per day. */
     val practice: List<Long>? = null,
+    /** The same for the time spent on the screens around the runs (see `PracticeSession`). */
+    val practiceNonPlayback: List<Long>? = null,
     val settings: UserSettings? = null,
     val skillLevel: Double? = null,
     val exerciseDates: Map<String, ExerciseTimestamps>? = null,
     val finishedLessons: List<String>? = null,
     val blockedUntil: Double? = null,
     val blockedUsers: List<BlockedUser>? = null,
+    /** The country the phone is set to, as its two-letter code: a setting, not a
+     *  location. Read afresh each time and never restored. */
+    val country: String? = null,
+    /** The row checked in Settings ▸ Language: "automatic" or a language code. Only a
+     *  report: never read back, so a reinstall comes up on Automatic. */
+    val selectedLanguage: String? = null,
+    /** The language the phone is set to, whether or not the app has it ("de-DE"). */
+    val phoneLanguage: String? = null,
+    /** The device the last exercise was heard through (see `ExerciseSpeaker`). */
+    val lastExerciseSpeaker: net.youcansing.learn2sing.audio.ExerciseSpeaker? = null,
+    /** true on an install that only ever runs under test, absent everywhere else. */
+    val testAccount: Boolean? = null,
+    /** How the introduction went the time it opened by itself (see
+     *  `IntroTutorialRecord`). Restored with the scores; raw JSON, read leniently. */
+    val introTutorial: kotlinx.serialization.json.JsonElement? = null,
 ) {
     fun jsonData(): String = PrettyJson.encodeToString(
         kotlinx.serialization.json.JsonElement.serializer(),
@@ -163,6 +184,8 @@ data class UserSettings(
     val microphoneDelayMs: Double? = null,
     val automaticMicrophoneDelay: Boolean? = null,
     val instrument: String? = null,
+    /** Whether the score screen plays its ticks, landing and fanfare. */
+    val scoreSounds: Boolean? = null,
     val theme: String? = null,
     val orientationLock: String? = null,
     val exercisePreviewColor: String? = null,
@@ -177,8 +200,16 @@ data class UserSettings(
     val recommendedPracticeMinutes: Int? = null,
     val recommendationsAsList: Boolean? = null,
     val recommendationsLimitScales: Boolean? = null,
+    /** How hard what Recommended suggests may be: Auto, and the ends of the range the
+     *  singer set themselves (absent until Auto was first switched off). */
+    val recommendationDifficultyAuto: Boolean? = null,
+    val recommendationDifficultyLowest: Int? = null,
+    val recommendationDifficultyHighest: Int? = null,
     val recommendationAutoWhitelist: List<String>? = null,
     val recommendationWhitelist: List<@Serializable(with = UUIDSerializer::class) UUID>? = null,
+    /** Which defaults that whitelist was written under (`bundledOffWhitelistVersion`);
+     *  absent from profiles written before it existed, which had version 1. */
+    val recommendationWhitelistDefaults: Int? = null,
     val newForYouCount: Int? = null,
     val communitySort: String? = null,
     val communitySortReversed: Boolean? = null,
@@ -193,9 +224,15 @@ data class UserSettings(
         val d = Defaults
         speaker?.let { d.set(AudioRouteManager.speakerKey, it) }
         microphone?.let { d.set(AudioRouteManager.micKey, it) }
-        microphoneDelayMs?.let { d.set(microphoneDelayKey, it) }
+        // The numbers are held to the ranges their controls offer: a profile is a
+        // document like any other.
+        microphoneDelayMs?.let { if (it.isFinite()) d.set(microphoneDelayKey, it.coerceIn(AutoMicDelay.settingRange)) }
         automaticMicrophoneDelay?.let { d.set(AutoMicDelay.enabledKey, it) }
-        instrument?.let { if (!it.startsWith(CustomInstrumentStore.selectionPrefix)) d.set(Instrument.storageKey, it) }
+        // Only an instrument the app has: earlier versions also let the user upload a
+        // sound of their own ("custom:<id>"), which no longer exists, so a profile
+        // naming one leaves the instrument this device is on alone.
+        instrument?.let { if (Instrument.from(it) != null) d.set(Instrument.storageKey, it) }
+        scoreSounds?.let { d.set(net.youcansing.learn2sing.audio.ScoreSounds.enabledKey, it) }
         theme?.let { d.set(AppTheme.storageKey, it) }
         orientationLock?.let {
             d.set(OrientationLock.storageKey, it)
@@ -205,17 +242,26 @@ data class UserSettings(
         playbackVisuals?.apply()
         visualTemplates?.let { VisualTemplateStore.restore(it, parseUUID(selectedVisualTemplate)) }
         vocalRange?.let { d.set(VocalRange.storageKey, it) }
-        vocalRangeCustomLow?.let { d.set(VocalRange.customLowKey, it) }
-        vocalRangeCustomHigh?.let { d.set(VocalRange.customHighKey, it) }
+        vocalRangeCustomLow?.let { d.set(VocalRange.customLowKey, it.coerceIn(net.youcansing.learn2sing.model.loPitch, net.youcansing.learn2sing.model.hiPitch)) }
+        vocalRangeCustomHigh?.let { d.set(VocalRange.customHighKey, it.coerceIn(net.youcansing.learn2sing.model.loPitch, net.youcansing.learn2sing.model.hiPitch)) }
         scoreTargetWindow?.let { d.set(ScoreTargetWindow.storageKey, ScoreTargetWindow.clamped(it)) }
         pitchDetection?.let { if (PitchDetection.from(it) != null) d.set(PitchDetection.storageKey, it) }
-        recommendedPracticeMinutes?.let { d.set(RecommendedExercises.minutesKey, it) }
+        recommendedPracticeMinutes?.let { d.set(RecommendedExercises.minutesKey, it.coerceIn(RecommendedExercises.minutesRange)) }
         recommendationsAsList?.let { d.set(RecommendedExercises.asListKey, it) }
         recommendationsLimitScales?.let { d.set(RecommendedExercises.limitScalesKey, it) }
+        recommendationDifficultyAuto?.let { d.set(RecommendationDifficulty.autoKey, it) }
+        // Both ends or neither, put on the steps the steppers move in.
+        if (recommendationDifficultyLowest != null && recommendationDifficultyHighest != null) {
+            val (low, high) = RecommendationDifficulty.sanitized(recommendationDifficultyLowest.toDouble(), recommendationDifficultyHighest.toDouble())
+            d.set(RecommendationDifficulty.lowestKey, low)
+            d.set(RecommendationDifficulty.highestKey, high)
+        }
+        // The groups first: the whitelist restored after them is read as what the user
+        // picked out from what those groups whitelist.
         recommendationAutoWhitelist?.let {
             ExerciseStore.updateAutoWhitelistOrigins(it.mapNotNull { raw -> ExerciseOrigin.from(raw) }.toSet())
         }
-        recommendationWhitelist?.let { ExerciseStore.restoreRecommendationWhitelist(it.toSet()) }
+        recommendationWhitelist?.let { ExerciseStore.restoreRecommendationWhitelist(it.toSet(), recommendationWhitelistDefaults ?: 1) }
         newForYouCount?.let { d.set(NewForYouFeed.countKey, NewForYouFeed.clamped(it)) }
         communitySort?.let { d.set(CommunityFeed.sortKey, it) }
         communitySortReversed?.let { d.set(CommunityFeed.reversedKey, it) }
@@ -238,6 +284,7 @@ data class UserSettings(
                 microphoneDelayMs = d.double(microphoneDelayKey) ?: 0.0,
                 automaticMicrophoneDelay = AutoMicDelay.isEnabled,
                 instrument = d.string(Instrument.storageKey) ?: Instrument.Piano.raw,
+                scoreSounds = net.youcansing.learn2sing.audio.ScoreSounds.isEnabled,
                 theme = d.string(AppTheme.storageKey) ?: AppTheme.System.raw,
                 orientationLock = d.string(OrientationLock.storageKey) ?: OrientationLock.None.raw,
                 exercisePreviewColor = d.string(MenuVisualKeys.exercisePreviewColor) ?: MenuVisualDefaults.exercisePreviewColor,
@@ -252,8 +299,12 @@ data class UserSettings(
                 recommendedPracticeMinutes = RecommendedExercises.minutes,
                 recommendationsAsList = d.bool(RecommendedExercises.asListKey) ?: RecommendedExercises.defaultAsList,
                 recommendationsLimitScales = d.bool(RecommendedExercises.limitScalesKey) ?: RecommendedExercises.defaultLimitScales,
+                recommendationDifficultyAuto = d.bool(RecommendationDifficulty.autoKey) ?: RecommendationDifficulty.defaultAuto,
+                recommendationDifficultyLowest = d.int(RecommendationDifficulty.lowestKey),
+                recommendationDifficultyHighest = d.int(RecommendationDifficulty.highestKey),
                 recommendationAutoWhitelist = ExerciseStore.autoWhitelistOrigins.map { it.raw }.sorted(),
                 recommendationWhitelist = ExerciseStore.recommendationWhitelist.sortedBy { it.toString().uppercase() },
+                recommendationWhitelistDefaults = ExerciseStore.bundledOffWhitelistVersion,
                 newForYouCount = NewForYouFeed.count,
                 communitySort = d.string(CommunityFeed.sortKey) ?: CommunitySort.Hot.raw,
                 communitySortReversed = d.bool(CommunityFeed.reversedKey) ?: false,

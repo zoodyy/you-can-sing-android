@@ -98,6 +98,8 @@ data class Exercise(
             fun dbl(key: String) = (json[key] as? JsonPrimitive)?.doubleOrNull
             val name = str("name") ?: throw SerializationException("exercise without a name")
             val bpm = dbl("bpm") ?: dbl("speed")?.let { (120.0 * it / 100.0).roundToLong().toDouble() } ?: 120.0
+            // Whatever a document says, the exercise that comes out of it keeps to the
+            // limits: a public one is decoded on other people's phones.
             return Exercise(
                 id = parseUUID(str("id")) ?: UUID.randomUUID(),
                 name = name,
@@ -113,7 +115,7 @@ data class Exercise(
                 visibility = ExerciseVisibility.from(str("visibility")),
                 uploaderName = str("uploaderName") ?: "",
                 downloadedFrom = str("downloadedFrom"),
-            )
+            ).withinLimits()
         }
     }
 }
@@ -142,12 +144,13 @@ data class MIDINote(
     }
 
     companion object {
+        /** Held to a MIDI note and a place in the pattern whatever the document says. */
         fun fromJson(json: JsonObject) = MIDINote(
             id = parseUUID((json["id"] as? JsonPrimitive)?.content) ?: UUID.randomUUID(),
-            pitch = json["pitch"]!!.jsonPrimitive.let { it.intOrNull ?: it.double.toInt() },
+            pitch = json["pitch"]!!.jsonPrimitive.let { it.intOrNull ?: it.double.coerceIn(-1e9, 1e9).toInt() },
             beat = json["beat"]!!.jsonPrimitive.double,
             length = json["length"]!!.jsonPrimitive.double,
-        )
+        ).withinLimits()
     }
 }
 
@@ -170,9 +173,20 @@ data class MIDIText(
     val pitch: Int,
     /** The label's left edge, in beats. */
     val beat: Double,
-    /** How far the drawn text is shrunk; set on a laid-out timeline, never stored. */
-    val fontScale: Double = 1.0,
+    /** Where each note around this label lies from its middle, nearest first, leaving out
+     *  a note whose beats the middle sits in. Set by `Exercise.timeline`, together with
+     *  `tempoScale`, for a screen to keep the text clear of notes a faster repetition
+     *  squeezes in on it (see `noteFitScale`). Never stored. */
+    val noteGaps: List<NoteGap> = emptyList(),
+    /** How far the repetition this label is drawn in squeezes the written beats: 1 at the
+     *  written tempo. Set by `Exercise.timeline`; never stored either. */
+    val tempoScale: Double = 1.0,
 ) {
+    /** One note as `noteGaps` lists it: how far its nearer end is from the label's
+     *  middle, in beats at the written tempo, and how many rows above the label's row it
+     *  is (negative below). */
+    data class NoteGap(val beats: Double, val rows: Int)
+
     /** Where the label sits on the timeline: its middle, which is what it is placed,
      *  dragged and drawn by. */
     val centreBeat: Double get() = beat + midiTextHalfWidth(text)
@@ -190,9 +204,9 @@ data class MIDIText(
         fun fromJson(json: JsonObject) = MIDIText(
             id = parseUUID((json["id"] as? JsonPrimitive)?.content) ?: UUID.randomUUID(),
             text = json["text"]!!.jsonPrimitive.content,
-            pitch = json["pitch"]!!.jsonPrimitive.let { it.intOrNull ?: it.double.toInt() },
+            pitch = json["pitch"]!!.jsonPrimitive.let { it.intOrNull ?: it.double.coerceIn(-1e9, 1e9).toInt() },
             beat = json["beat"]!!.jsonPrimitive.double,
-        )
+        ).withinLimits()
     }
 }
 
@@ -224,7 +238,13 @@ data class Routine(
     /** Shown on the routine's intro screen, like an exercise's details. */
     val details: String = "",
     val exerciseIDs: List<@Serializable(with = UUIDSerializer::class) UUID> = emptyList(),
-)
+) {
+    /** This routine with its texts cut to their limits, as the iOS decoder holds them. */
+    fun withinLimits(): Routine {
+        val held = copy(name = name.limited(TextLimit.routineName), details = details.limited(TextLimit.routineDetails))
+        return if (held == this) this else held
+    }
+}
 
 /** UUIDs as the iOS app encodes them: upper-case strings, read case-insensitively. */
 object UUIDSerializer : KSerializer<UUID> {
@@ -249,11 +269,16 @@ data class ExerciseBundle(
     val midi: Map<String, List<MIDINote>> = emptyMap(),
     /** Text labels per exercise UUID string. */
     val texts: Map<String, List<MIDIText>>? = null,
+    /** Ghost notes per exercise UUID string, for the exercises that have any. Optional so
+     *  bundles written before the ghost tool existed still decode. */
+    val ghosts: Map<String, List<MIDINote>>? = null,
 ) {
     /** The pattern for `id`, looked up whichever case its key was written in. */
     fun notes(id: UUID): List<MIDINote>? = lookup(midi, id)
 
     fun labels(id: UUID): List<MIDIText>? = texts?.let { lookup(it, id) }
+
+    fun ghostNotes(id: UUID): List<MIDINote>? = ghosts?.let { lookup(it, id) }
 
     /** This bundle with any repeated exercise id dropped, keeping the first of each. */
     val deduplicated: ExerciseBundle
@@ -262,7 +287,7 @@ data class ExerciseBundle(
             return copy(exercises = exercises.filter { seen.add(it.id) })
         }
 
-    /** This bundle narrowed to `ids`, carrying their patterns and texts and only the
+    /** This bundle narrowed to `ids`, carrying their patterns, texts and ghost notes and only the
      *  categories those exercises belong to. */
     fun filtered(ids: Set<UUID>): ExerciseBundle {
         val kept = exercises.filter { it.id in ids }
@@ -272,6 +297,7 @@ data class ExerciseBundle(
             categories = categories?.filter { category -> kept.any { it.category == category } },
             midi = midi.filterKeys { it.lowercase() in keys },
             texts = texts?.filterKeys { it.lowercase() in keys },
+            ghosts = ghosts?.filterKeys { it.lowercase() in keys },
         )
     }
 

@@ -24,6 +24,10 @@ sealed interface ExerciseRoute : Route {
     data class RecommendationPlayback(val index: Int) : ExerciseRoute
     data object HomeTabSettings : ExerciseRoute
     data object RecommendationWhitelist : ExerciseRoute
+    /** Settings ▸ Home Tab ▸ Difficulty Range, opened from the recommendation queue. */
+    data object RecommendationDifficulty : ExerciseRoute
+    /** The Time Spent Singing screen a double tap on the Home calendar opens. */
+    data object PracticeHistory : ExerciseRoute
     data class CommunityPlay(val id: UUID) : ExerciseRoute
     data class CommunityPlayback(val id: UUID) : ExerciseRoute
     data object BookLessons : ExerciseRoute

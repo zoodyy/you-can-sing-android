@@ -1,5 +1,7 @@
 package net.youcansing.learn2sing.screens.community
 
+import net.youcansing.learn2sing.model.limited
+import net.youcansing.learn2sing.model.TextLimit
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
@@ -123,7 +125,7 @@ fun CommunityReportSheet(report: CommunityReport, onDismiss: () -> Unit) {
         Form {
             section {
                 row {
-                    TextFieldRow(message, { message = it }, report.prompt, singleLine = false, minLines = 5,
+                    TextFieldRow(message, { message = it.limited(TextLimit.reportMessage) }, report.prompt, singleLine = false, minLines = 5,
                         help = L("Why you're reporting it. The more exactly you say what's wrong, the easier it is to do something about it."))
                 }
             }

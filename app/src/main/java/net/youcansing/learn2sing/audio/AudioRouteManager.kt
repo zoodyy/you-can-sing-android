@@ -124,6 +124,61 @@ object AudioRouteManager {
     /** The microphone the detector opens on; 0 for the system's choice. */
     fun inputDeviceId(): Int = preferredInput()?.id ?: 0
 
+    /** The output the sound goes to: the one picked, or with "Automatic" where Android
+     *  routes it — the newest external output, the built-in speaker otherwise. */
+    private fun currentOutput(): AudioDeviceInfo? {
+        if (!::appContext.isInitialized) return null
+        val all = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        val speaker = all.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+        return when (val selected = selectedSpeaker) {
+            builtInSpeaker -> speaker
+            automatic -> outputs().lastOrNull { it.type in headphoneTypes } ?: outputs().lastOrNull() ?: speaker
+            else -> outputs().firstOrNull { name(it) == selected } ?: speaker
+        }
+    }
+
+    /** The microphone and speaker a run goes through, as one key: what the automatic
+     *  delay keeps a history for, since each pair has a delay of its own. */
+    fun devicePairKey(): String {
+        fun port(device: AudioDeviceInfo?) = device?.let { "${it.type}:${it.productName}" } ?: "none"
+        return port(preferredInput()) + "|" + port(currentOutput())
+    }
+
+    private val headphoneTypes = setOf(
+        AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_WIRED_HEADSET,
+        AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+        AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_BLE_SPEAKER,
+        AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_HEARING_AID,
+    )
+
+    /** Whether the exercise's sound goes into the singer's ears, which keeps it out of
+     *  the microphone. Android can't tell a Bluetooth headset from a Bluetooth speaker,
+     *  so either counts. Never with the speaker picked in Settings. */
+    val playsIntoHeadphones: Boolean
+        get() = selectedSpeaker != builtInSpeaker && currentOutput()?.type in headphoneTypes
+
+    /** The device the sound plays through right now, named the way the iOS app reports
+     *  it, so the statistics read the same from either: "Speaker", "Headphones",
+     *  "BluetoothA2DPOutput", "BluetoothHFP", "BluetoothLE", "USBAudio"… */
+    fun currentSpeaker(): ExerciseSpeaker? {
+        val device = currentOutput() ?: return null
+        val type = when (device.type) {
+            AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "Speaker"
+            AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> "Receiver"
+            AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_WIRED_HEADSET -> "Headphones"
+            AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> "BluetoothA2DPOutput"
+            AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> "BluetoothHFP"
+            AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_BLE_SPEAKER -> "BluetoothLE"
+            AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_USB_ACCESSORY -> "USBAudio"
+            AudioDeviceInfo.TYPE_HDMI -> "HDMIOutput"
+            AudioDeviceInfo.TYPE_LINE_ANALOG, AudioDeviceInfo.TYPE_LINE_DIGITAL, AudioDeviceInfo.TYPE_AUX_LINE -> "LineOut"
+            else -> "Other"
+        }
+        val name = if (device.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) "Speaker"
+            else device.productName?.toString()?.takeIf { it.isNotBlank() } ?: type
+        return ExerciseSpeaker(name, type, device.type in headphoneTypes)
+    }
+
     /** Before an exercise: audio focus, and a Bluetooth headset's microphone switched on
      *  when it is the one picked (Android only opens those in communication mode). */
     fun configureSession() {

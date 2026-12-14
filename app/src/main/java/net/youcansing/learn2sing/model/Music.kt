@@ -95,11 +95,15 @@ object PitchTravel {
         if (bpm <= 0 || notes.size <= 1) return required
         val secPerBeat = 60.0 / bpm
         val order = notes.indices.sortedWith(compareBy { notes[it].beat })
+        // Where the run of notes sharing this one's start begins in `order`: the note
+        // before it is the one sung before this one. Kept as the walk goes, so a run of
+        // notes all starting together doesn't cost their count squared.
+        var groupStart = 0
         for (k in 1 until order.size) {
             val i = order[k]
             val note = notes[i]
-            var p = k - 1
-            while (p >= 0 && notes[order[p]].beat >= note.beat) p -= 1
+            if (notes[order[k - 1]].beat < note.beat) groupStart = k
+            val p = groupStart - 1
             if (p < 0) continue
             val from = notes[order[p]]
             val semitones = abs(note.pitch - from.pitch)
@@ -136,6 +140,62 @@ object AutoMicDelay {
 
     const val ceilingMs = 2000.0
     const val floorMs = -100.0
+
+    /** The delays recent runs were scored at, newest last, per microphone and speaker
+     *  (see `AudioRouteManager.devicePairKey`). Local to the install like `establishedKey`. */
+    const val historyKey = "automaticMicrophoneDelayHistory"
+
+    /** How many of a microphone and speaker's most recent runs the setting averages. */
+    const val historyLength = 15
+
+    /** How far a run's delay may sit from the typical one and still count towards the
+     *  setting, in milliseconds: through Bluetooth earphones a whole run is now and then
+     *  heard a quarter of a second late, and the singer follows the sound. */
+    const val outlierToleranceMs = 100.0
+
+    /** Adds a run's delay to `route`'s history and returns the setting that history now
+     *  gives, which is what the next run on those devices starts from. */
+    fun record(delayMs: Double, route: String): Double {
+        val all = history().toMutableMap()
+        val recent = ((all[route] ?: emptyList()) + delayMs).takeLast(historyLength)
+        all[route] = recent
+        Defaults.setElement(historyKey, kotlinx.serialization.json.JsonObject(all.mapValues { (_, delays) ->
+            kotlinx.serialization.json.JsonArray(delays.map { kotlinx.serialization.json.JsonPrimitive(it) })
+        }))
+        return settled(recent) ?: delayMs
+    }
+
+    /** The setting `route`'s history gives, or null before any run on those devices. */
+    fun settledDelay(route: String): Double? = settled(history()[route] ?: emptyList())
+
+    private fun history(): Map<String, List<Double>> {
+        val obj = Defaults.element(historyKey) as? kotlinx.serialization.json.JsonObject ?: return emptyMap()
+        return obj.mapValues { (_, value) ->
+            (value as? kotlinx.serialization.json.JsonArray)?.mapNotNull {
+                (it as? kotlinx.serialization.json.JsonPrimitive)?.content?.toDoubleOrNull()
+            } ?: emptyList()
+        }
+    }
+
+    /** The average of `delays` once the ones far off the rest are left out, to the
+     *  millisecond. "The rest" is the lower of the two middle values. */
+    fun settled(delays: List<Double>): Double? {
+        if (delays.isEmpty()) return null
+        val typical = delays.sorted()[(delays.size - 1) / 2]
+        val kept = delays.filter { abs(it - typical) <= outlierToleranceMs }
+        return Math.round(kept.sum() / kept.size).toDouble()
+    }
+
+    /** What the delay setting may hold, in milliseconds. */
+    val settingRange = 0.0..ceilingMs
+
+    /** Brings a stored delay from before the field held to `settingRange` back inside it. */
+    fun holdStoredSettingInRange() {
+        if (!Defaults.contains(microphoneDelayKey)) return
+        val stored = Defaults.double(microphoneDelayKey) ?: 0.0
+        val held = if (stored.isFinite()) stored.coerceIn(settingRange) else 0.0
+        if (held != stored) Defaults.set(microphoneDelayKey, held)
+    }
 
     /** The highest delay worth trying on this run: one that still leaves the last note
      *  sounding over something the singer sang. */
@@ -194,8 +254,9 @@ enum class VocalRange(val raw: String) {
 
         val customRange: Pair<Int, Int>
             get() {
-                val low = Defaults.int(customLowKey) ?: customDefault.first
-                val high = Defaults.int(customHighKey) ?: customDefault.second
+                // On the keys the pickers offer, whatever was stored.
+                val low = (Defaults.int(customLowKey) ?: customDefault.first).coerceIn(loPitch, hiPitch)
+                val high = (Defaults.int(customHighKey) ?: customDefault.second).coerceIn(loPitch, hiPitch)
                 return min(low, high) to max(low, high)
             }
 
@@ -230,6 +291,21 @@ enum class Instrument(val raw: String) {
 
         /** The instrument currently chosen in Settings (defaults to piano). */
         val current: Instrument get() = from(Defaults.string(storageKey)) ?: Piano
+
+        /**
+         * Earlier versions also let the user upload a recording to play the notes with:
+         * its file went into files/Instruments, the list of them into
+         * "customInstruments", and picking one stored "custom:<id>" as the instrument.
+         * That is gone, so whatever they left behind is deleted, and a selection naming
+         * one goes back to the default.
+         */
+        fun removeUploadedInstruments(filesDir: java.io.File) {
+            if (Defaults.string(storageKey)?.startsWith("custom:") == true) Defaults.remove(storageKey)
+            val listKey = "customInstruments"
+            if (!Defaults.contains(listKey)) return
+            Defaults.remove(listKey)
+            runCatching { java.io.File(filesDir, "Instruments").deleteRecursively() }
+        }
     }
 }
 

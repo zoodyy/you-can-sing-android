@@ -1,6 +1,20 @@
 package net.youcansing.learn2sing.screens.home
 
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import net.youcansing.learn2sing.model.limited
+import net.youcansing.learn2sing.model.TextLimit
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.UnfoldMore
+import net.youcansing.learn2sing.i18n.LanguageManager
+import net.youcansing.learn2sing.model.RecommendedExercises
+import net.youcansing.learn2sing.ui.Durations
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -55,12 +69,78 @@ import net.youcansing.learn2sing.ui.reorderableItems
 import java.util.UUID
 
 @Composable
-private fun RoutineExerciseRowContent(exerciseID: UUID, modifier: Modifier = Modifier) {
+private fun RoutineExerciseRowContent(exerciseID: UUID, modifier: Modifier = Modifier, isSung: Boolean = false) {
     ExerciseStore.patternRevision
     val pattern = ExerciseStore.notes(exerciseID)
-    Text(ExerciseStore.exercise(exerciseID)?.localizedName ?: "", style = TextStyles.body, color = palette.label,
-        maxLines = 1, modifier = modifier)
+    // On the recommendation queue an exercise already sung from it wears a check mark
+    // right after its name, where a Community row has its uploader's name.
+    androidx.compose.foundation.layout.Row(modifier, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(ExerciseStore.exercise(exerciseID)?.localizedName ?: "", style = TextStyles.body, color = palette.label,
+            maxLines = 1, modifier = Modifier.weight(1f, fill = false))
+        if (isSung) Icon(Icons.Filled.Check, L("Already sung"), tint = palette.secondaryLabel, modifier = Modifier.size(16.dp))
+    }
     if (pattern.isNotEmpty()) PatternThumbnail(pattern)
+}
+
+/** What the time button on the recommendation card's queue screen works with. */
+class QueueTime(
+    /** How long singing the queue through once takes, in seconds. */
+    val seconds: Int,
+    /** The time the queue was put together to fill, in minutes. */
+    val targetMinutes: Int,
+    /** Put a new queue together to fill this many minutes. */
+    val onRetarget: (Int) -> Unit,
+)
+
+/** The button beside the recommendation queue's heading: how long the queue takes,
+ *  written as the Home tab's card writes it. A tap opens a wheel of other times to put
+ *  the queue together to fill instead. */
+@Composable
+private fun QueueTimeButton(time: QueueTime) {
+    var picking by remember { mutableStateOf(false) }
+    val length = Durations.practice(time.seconds)
+    androidx.compose.foundation.layout.Row(
+        Modifier.clip(RoundedCornerShape(8.dp)).clickable { picking = true }
+            .semantics(mergeDescendants = true) {
+                contentDescription = L("Queue Length")
+                stateDescription = length
+            }
+            .explain(L("How long the exercises below take. Tap to choose another time, and a new list is put together to fill it. Your daily practice goal stays as it is."))
+            .padding(horizontal = 6.dp, vertical = 4.dp),
+        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Icon(Icons.Filled.Schedule, null, tint = palette.accent, modifier = Modifier.size(16.dp))
+        Text(length, style = TextStyles.subheadline, color = palette.accent)
+        Icon(Icons.Filled.UnfoldMore, null, tint = palette.accent, modifier = Modifier.size(14.dp))
+    }
+    if (picking) QueueTargetPicker(time.targetMinutes, time.onRetarget) { picking = false }
+}
+
+/** The time to put the queue together to fill, a whole number of minutes up to three
+ *  hours. The queue is put together anew each time the choice changes, so there is
+ *  nothing to confirm. */
+@Composable
+private fun QueueTargetPicker(minutes: Int, onChange: (Int) -> Unit, onDismiss: () -> Unit) {
+    val range = RecommendedExercises.queueMinutesRange
+    var chosen by remember { mutableStateOf(minutes.coerceIn(range.first, range.last)) }
+    val locale = LanguageManager.language.locale
+    val format = android.icu.text.MeasureFormat.getInstance(locale, android.icu.text.MeasureFormat.FormatWidth.SHORT)
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(L("Target Time"), modifier = Modifier.explain(L("Turn the wheel and a new list is put together to fill that time. It only applies to the list on this screen, and your daily practice goal stays as it is.")))
+        },
+        text = {
+            net.youcansing.learn2sing.ui.WheelPicker(
+                values = range.toList(), selected = chosen,
+                label = { format.format(android.icu.util.Measure(it, android.icu.util.MeasureUnit.MINUTE)) },
+                onSelect = { chosen = it; onChange(it) },
+            )
+        },
+        confirmButton = { androidx.compose.material3.TextButton(onClick = onDismiss) { Text(L("Done")) } },
+    )
 }
 
 /** A routine's own screen: its name, description and the exercises it plays. */
@@ -90,18 +170,20 @@ fun RoutineEditScreen(routineID: UUID, onAddExercises: () -> Unit) {
             item { SectionHeader(L("Name")) }
             item {
                 FormCell(true, true) {
-                    TextFieldRow(name, {
-                        name = it
-                        ExerciseStore.renameRoutine(routineID, it.trim())
+                    TextFieldRow(name, { typed ->
+                        val held = typed.limited(TextLimit.routineName)
+                        name = held
+                        ExerciseStore.renameRoutine(routineID, held.trim())
                     }, L("Name"), help = L("What this routine is called on the Home tab."))
                 }
             }
             item { SectionHeader(L("Description")) }
             item {
                 FormCell(true, true) {
-                    TextFieldRow(details, {
-                        details = it
-                        ExerciseStore.setRoutineDetails(routineID, it)
+                    TextFieldRow(details, { typed ->
+                        val held = typed.limited(TextLimit.routineDetails)
+                        details = held
+                        ExerciseStore.setRoutineDetails(routineID, held)
                     }, L("Shown before the routine starts"), singleLine = false, minLines = 3,
                         help = L("Your note on this routine, shown on the screen before it starts."))
                 }
@@ -137,6 +219,11 @@ fun ExerciseQueueIntroScreen(
     title: String,
     heading: Pair<String, String>? = null,
     startTitle: String = L("Start Routine"),
+    startHelp: String = L("Sings the exercises above one after the other, from the top."),
+    /** The queued exercises already sung from this queue, checked off in their rows. */
+    sung: Set<UUID> = emptySet(),
+    /** The time button beside the queue's heading; only the recommendation queue has one. */
+    time: QueueTime? = null,
     onSelect: ((UUID) -> Unit)? = null,
     onReload: (() -> Unit)? = null,
     actions: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {},
@@ -164,7 +251,7 @@ fun ExerciseQueueIntroScreen(
                     }
                 }
                 item {
-                    SectionHeader(L("Exercise Queue")) {
+                    SectionHeader(L("Exercise Queue"), besideText = time?.let { t -> { QueueTimeButton(t) } }) {
                         IconButton(onClick = { onOrderChange(order.shuffled()) },
                             modifier = Modifier.size(32.dp).explain(L("Puts the exercises below in a random order for this run only."))) {
                             Icon(Icons.Filled.Shuffle, L("Shuffle Exercises"), tint = palette.accent)
@@ -181,11 +268,13 @@ fun ExerciseQueueIntroScreen(
                             onAction = { onOrderChange(order.filter { it != exerciseID }) },
                             title = L("Remove"), icon = Icons.Filled.RemoveCircleOutline,
                         ) {
+                            val isSung = exerciseID in sung
                             FormRow(
                                 onClick = onSelect?.let { { it(exerciseID) } },
-                                help = L("Tap to start here instead of at the top. Drag to reorder, or swipe left to leave it out. This is for this run only, and the list itself is left as it is."),
+                                help = if (isSung) L("The check mark means you already sang this exercise from this list. Tap to start here, drag to reorder, or swipe left to leave it out.")
+                                    else L("Tap to start here instead of at the top. Drag to reorder, or swipe left to leave it out. This is for this run only, and the list itself is left as it is."),
                             ) {
-                                RoutineExerciseRowContent(exerciseID, Modifier.weight(1f))
+                                RoutineExerciseRowContent(exerciseID, Modifier.weight(1f), isSung)
                                 DragHandle(handle)
                             }
                         }
@@ -198,8 +287,7 @@ fun ExerciseQueueIntroScreen(
                         L("Puts together a new list in place of this one. The exercises shown now count as sung, so they are less likely to be picked again."),
                         onReload, icon = Icons.Filled.Refresh)
                 }
-                PrimaryButton(startTitle, onStart, Modifier.weight(1f), enabled = order.isNotEmpty(),
-                    help = L("Sings the exercises above one after the other, from the top."))
+                PrimaryButton(startTitle, onStart, Modifier.weight(1f), enabled = order.isNotEmpty(), help = startHelp)
             }
         }
     }

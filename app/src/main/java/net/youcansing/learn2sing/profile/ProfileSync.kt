@@ -41,40 +41,76 @@ class ProfileSnapshot(
     val settings: UserSettings,
     val skillLevel: Double,
     val finishedLessons: List<String>,
+    /** The row checked in Settings ▸ Language, as `UserProfile.selectedLanguage` records it. */
+    val selectedLanguage: String,
 ) {
     companion object {
         fun capture(): ProfileSnapshot {
             val (exercises, categories) = ExerciseStore.orderedLibrary()
             return ProfileSnapshot(exercises, categories, ExerciseStore.routines, ExerciseStore.favourites,
-                UserSettings.capturingCurrent(), SkillLevelStore.level, BookLessonProgress.finished)
+                UserSettings.capturingCurrent(), SkillLevelStore.level, BookLessonProgress.finished,
+                net.youcansing.learn2sing.i18n.LanguageManager.choice.profileValue)
         }
+    }
+}
+
+/** Whether this install only runs under test, which the document reports as
+ *  `testAccount`: an emulator always does, and a device only when launched with the
+ *  `testAccount` extra (`adb shell am start … --ez testAccount true`), which nobody
+ *  running the app from the store can pass. */
+object TestInstall {
+    @Volatile var launchedAsTest = false
+
+    val isTestInstall: Boolean
+        get() = launchedAsTest || isEmulator
+
+    private val isEmulator: Boolean by lazy {
+        val b = android.os.Build.FINGERPRINT + "|" + android.os.Build.HARDWARE + "|" + android.os.Build.PRODUCT + "|" + android.os.Build.MODEL
+        b.contains("generic") || b.contains("emulator") || b.contains("ranchu") || b.contains("goldfish") ||
+            b.contains("sdk_gphone") || b.contains("Android SDK built for")
     }
 }
 
 fun UserProfile.filled(snapshot: ProfileSnapshot): UserProfile {
     val midi = LinkedHashMap<String, List<net.youcansing.learn2sing.model.MIDINote>>()
     val texts = LinkedHashMap<String, List<MIDIText>>()
+    val ghosts = LinkedHashMap<String, List<net.youcansing.learn2sing.model.MIDINote>>()
     for (exercise in snapshot.exercises) {
         val key = exercise.id.upper
         midi[key] = ExerciseStore.notes(exercise.id)
         val labels = ExerciseStore.texts(exercise.id)
         if (labels.isNotEmpty()) texts[key] = labels
+        val ghostNotes = ExerciseStore.ghosts(exercise.id)
+        if (ghostNotes.isNotEmpty()) ghosts[key] = ghostNotes
     }
-    val histories = ScoreHistory.all().mapValues { (_, entries) ->
-        entries.sortedBy { it.date }.flatMap { listOf(Math.round(it.date), it.score.toLong()) }
+    val runs = ScoreHistory.all()
+    val histories = runs.mapValues { (_, entries) ->
+        entries.sortedBy { it.date }.flatMap { listOf(it.second, it.score.toLong()) }
     }
+    val sources = runs.mapNotNull { (id, entries) -> ScoreHistory.sourcesDoc(entries)?.let { id to it } }.toMap()
     val libraryIDs = snapshot.exercises.map { it.id.upper }.toSet()
     val dates = ExerciseDates.all().filterKeys { it in libraryIDs }
+    // The phone's own region and language: the app's language choice doesn't move them.
+    val system = android.content.res.Resources.getSystem().configuration.locales[0]
     return copy(
-        exercises = ExerciseBundle(snapshot.exercises, snapshot.categories, midi, texts.ifEmpty { null }),
+        exercises = ExerciseBundle(snapshot.exercises, snapshot.categories, midi, texts.ifEmpty { null }, ghosts.ifEmpty { null }),
         routines = snapshot.routines,
         favourites = snapshot.favourites,
         scores = histories.ifEmpty { null },
-        practice = PracticeLog.doc(),
+        scoreSources = if (sources.isEmpty()) null else JsonObject(sources),
+        practice = PracticeLog.doc(PracticeLog.Part.Singing),
+        practiceNonPlayback = PracticeLog.doc(PracticeLog.Part.NonPlayback),
         settings = snapshot.settings,
         skillLevel = snapshot.skillLevel,
         finishedLessons = snapshot.finishedLessons.ifEmpty { null },
         exerciseDates = dates.ifEmpty { null },
+        country = system?.country?.takeIf { it.isNotEmpty() },
+        selectedLanguage = snapshot.selectedLanguage,
+        phoneLanguage = system?.toLanguageTag()?.takeIf { it.isNotEmpty() && it != "und" },
+        lastExerciseSpeaker = net.youcansing.learn2sing.audio.ExerciseSpeaker.last,
+        // Set or cleared every time, so a mark from an earlier test launch doesn't outlive it.
+        testAccount = if (TestInstall.isTestInstall) true else null,
+        introTutorial = IntroTutorialRecord.stored?.toJson(),
     )
 }
 
@@ -84,7 +120,9 @@ fun UserProfile.filled(snapshot: ProfileSnapshot): UserProfile {
  * its coalescing, its held-back reorders and its stale-file guard.
  */
 object ProfileSync {
-    private const val restoredKey = "didAttemptProfileRestore"
+    /** Set once a restore attempt has reached the server. "Delete Everything" leaves it,
+     *  as a first launch has set it by then too (see `DeleteEverything.survives`). */
+    const val restoredKey = "didAttemptProfileRestore"
     private const val profileType = "PROFILE"
     private const val maxUploadBytes = 4_000_000
     private const val editDelayMs = 3000L
@@ -157,11 +195,22 @@ object ProfileSync {
         dropHeldReorder()
     }
 
-    fun resumeUploads() {
+    /**
+     * Lets uploads through again, with the profile as it stands taken as the one the
+     * server already has — when `backupDeleted` says the server took the delete. That is
+     * what keeps "Delete Everything" deleted. A delete the server didn't take leaves the
+     * old backup up, library and all, so the wiped profile goes up over it instead, and
+     * is retried like any upload until it lands.
+     */
+    fun resumeUploads(backupDeleted: Boolean) {
         if (!started) return
-        pendingAdoption = ProfileSnapshot.capture()
         readyToUpload = true
-        startWorker()
+        if (backupDeleted) {
+            pendingAdoption = ProfileSnapshot.capture()
+            startWorker()
+        } else {
+            takeSnapshot(urgent = true)
+        }
     }
 
     suspend fun deleteBackup(): Boolean {
@@ -273,7 +322,7 @@ object ProfileSync {
             val profile = stored.filled(snapshot)
             val wrote = !writingFile || profile.saveUnlessWrittenSince(writes)
             val body = uploadBody(profile) ?: return@withContext null
-            val content = arrangementFree(profile)
+            val content = withoutWhatCanWait(profile)
             PreparedProfile(body, content, profile.deviceID, !wrote)
         }
 
@@ -305,26 +354,37 @@ object ProfileSync {
         val newBundle = bundle.toMutableMap()
         stripped(bundle["midi"])?.let { newBundle["midi"] = it }
         stripped(bundle["texts"])?.let { newBundle["texts"] = it }
+        stripped(bundle["ghosts"])?.let { newBundle["ghosts"] = it }
         return JsonObject(profile + ("exercises" to JsonObject(newBundle)))
     }
 
     private class DatedRun(val exerciseID: String, val date: Long, val score: Long)
 
     private fun uploadBody(profile: UserProfile): String? {
+        // Newest first, so trimming takes off the end. Each run brings where it was
+        // started from along, which goes wherever the run goes.
+        val allSources = profile.scoreSources as? JsonObject
         val runs = (profile.scores ?: emptyMap()).flatMap { (id, values) ->
             (0 until values.size - 1 step 2).map { DatedRun(id, values[it], values[it + 1]) }
         }.sortedByDescending { it.date }.toMutableList()
-        val base = encode(profile.copy(scores = null)).toByteArray().size
+        val base = encode(profile.copy(scores = null, scoreSources = null)).toByteArray().size
         val budget = maxUploadBytes - base
         if (budget <= 0) {
             Log.w("ProfileSync", "profile is $base bytes before its scores, too large to upload")
             return null
         }
         while (true) {
-            val kept = runs.groupBy { it.exerciseID }.mapValues { (_, list) ->
+            val grouped = runs.groupBy { it.exerciseID }
+            val kept = grouped.mapValues { (_, list) ->
                 list.sortedBy { it.date }.flatMap { listOf(it.date, it.score) }
             }
-            val body = encode(profile.copy(scores = kept.ifEmpty { null }))
+            val sources = grouped.mapNotNull { (id, list) ->
+                val named = allSources?.get(id) as? JsonObject ?: return@mapNotNull null
+                val keptSources = list.mapNotNull { run -> named[run.date.toString()]?.let { run.date.toString() to it } }.toMap()
+                if (keptSources.isEmpty()) null else id to JsonObject(keptSources)
+            }.toMap()
+            val body = encode(profile.copy(scores = kept.ifEmpty { null },
+                scoreSources = if (sources.isEmpty()) null else JsonObject(sources)))
             val cost = body.toByteArray().size - base
             if (cost <= budget) return body
             val fitting = (runs.size.toLong() * budget / cost).toInt()
@@ -333,9 +393,11 @@ object ProfileSync {
         }
     }
 
-    /** The document with every arrangement taken out — the categories exercises sit in,
-     *  the order of every list — so a change that only moves things can be told apart. */
-    private fun arrangementFree(profile: UserProfile): String {
+    /** The document with everything that can wait taken out — every arrangement (the
+     *  categories exercises sit in, the order of every list), the time spent around the
+     *  runs, the last exercise's speaker and how the introduction went — so a change in
+     *  nothing else waits for the next upload rather than going up on its own. */
+    private fun withoutWhatCanWait(profile: UserProfile): String {
         val bundle = profile.exercises?.let { b ->
             b.copy(
                 exercises = b.exercises.map { it.copy(category = "") }.sortedBy { it.id.upper },
@@ -343,6 +405,9 @@ object ProfileSync {
             )
         }
         return encode(profile.copy(
+            practiceNonPlayback = null,
+            lastExerciseSpeaker = null,
+            introTutorial = null,
             exercises = bundle,
             favourites = profile.favourites?.sortedBy { it.upper },
             routines = profile.routines?.map { it.copy(exerciseIDs = it.exerciseIDs.sortedBy { id -> id.upper }) }
@@ -386,11 +451,17 @@ object ProfileSync {
         remote.favourites?.let { ExerciseStore.mergeFavourites(it) }
         remote.finishedLessons?.let { BookLessonProgress.merge(it) }
         remote.scores?.let { scores ->
-            ScoreHistory.merge(scores.mapValues { (_, values) ->
-                ScoreHistory.fromDoc(JsonArray(values.map { JsonPrimitive(it) }))
+            // With where each run was started from, which is part of the run.
+            val sources = remote.scoreSources as? JsonObject
+            ScoreHistory.merge(scores.mapValues { (id, values) ->
+                ScoreHistory.fromDoc(JsonArray(values.map { JsonPrimitive(it) }), sources?.get(id))
             })
         }
-        remote.practice?.let { PracticeLog.merge(it) }
+        // How the introduction went the first time it opened by itself, which the one
+        // this reinstall opened doesn't replace.
+        IntroTutorialRecord.restore(IntroTutorialRecord.fromJson(remote.introTutorial))
+        remote.practice?.let { PracticeLog.merge(it, PracticeLog.Part.Singing) }
+        remote.practiceNonPlayback?.let { PracticeLog.merge(it, PracticeLog.Part.NonPlayback) }
         remote.skillLevel?.let { SkillLevelStore.adopt(it) }
         remote.settings?.apply()
     }

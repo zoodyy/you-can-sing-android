@@ -7,6 +7,7 @@ import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.ArrowCircleDown
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Inventory2
@@ -41,6 +42,7 @@ fun symbol(name: String): ImageVector = when (name) {
     "chart.bar" -> Icons.Filled.BarChart
     "chart.line.uptrend.xyaxis" -> Icons.AutoMirrored.Filled.TrendingUp
     "clock" -> Icons.Filled.Schedule
+    "timer" -> Icons.Filled.Timer
     "arrow.triangle.2.circlepath" -> Icons.Filled.Sync
     "textformat.abc" -> Icons.Filled.SortByAlpha
     "flame" -> Icons.Filled.Whatshot

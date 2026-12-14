@@ -56,6 +56,12 @@ class PitchDetector {
         shouldRun = true
         if (running) return
         detection = chosenDetection ?: PitchDetection.current
+        // Asked before the screen opened (see `MicrophonePermission`); a way in that
+        // didn't ask gets the question here, and a no is never asked again over a run.
+        if (!MicrophonePermission.isGranted && !MicrophonePermission.needsAsking) {
+            isMicrophoneDenied = true
+            return
+        }
         MicrophonePermission.request { granted ->
             if (!granted) {
                 isMicrophoneDenied = true

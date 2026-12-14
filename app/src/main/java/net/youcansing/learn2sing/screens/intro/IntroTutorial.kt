@@ -1,5 +1,7 @@
 package net.youcansing.learn2sing.screens.intro
 
+import net.youcansing.learn2sing.screens.settings.RangePhase
+import net.youcansing.learn2sing.profile.IntroTutorialRecord
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -45,6 +47,7 @@ import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -112,14 +115,51 @@ object IntroTutorial {
     var isPresented by mutableStateOf(false)
         private set
 
+    /** Whether this launch has already asked. Only the launch itself may open the
+     *  tutorial: "Delete Everything" clears the flag above so the next launch starts
+     *  with it, as a new install does, and asking again later in the same run must
+     *  not put it up straight over the Reset screen. */
+    private var didAskThisLaunch = false
+
+    /** Whether the tutorial on screen opened by itself, rather than from Settings: the
+     *  one the profile's statistics describe (see IntroTutorialRecord), so the only one
+     *  whose pages, skips and ending are noted. */
+    private var openedByItself = false
+
     fun presentIfNeeded() {
+        if (didAskThisLaunch) return
+        didAskThisLaunch = true
         if (Defaults.bool(seenKey) == true) return
+        openedByItself = true
+        IntroTutorialRecord.noteShown()
         isPresented = true
     }
 
-    fun present() { isPresented = true }
+    /** Settings ▸ Tutorial: plays it again, whenever it is asked for. The statistics
+     *  note that it was, the first time, and nothing about how it goes. */
+    fun present() {
+        openedByItself = false
+        IntroTutorialRecord.noteRepeat()
+        isPresented = true
+    }
 
-    fun finish() {
+    /** The tutorial is showing `page`. */
+    fun reached(page: IntroTutorialRecord.Page) {
+        if (openedByItself) IntroTutorialRecord.note(page)
+    }
+
+    /** `page` has been left with "Skip", or swiped past where that does the same. */
+    fun skipped(page: IntroTutorialRecord.Page, bySwipe: Boolean) {
+        if (openedByItself) IntroTutorialRecord.noteSkip(page, bySwipe)
+    }
+
+    /** Closes it, and remembers it has been shown: `outcome` says whether by "Done" or
+     *  by the ✕, and `page` where. */
+    fun finish(outcome: IntroTutorialRecord.Outcome, page: IntroTutorialRecord.Page) {
+        if (openedByItself) {
+            IntroTutorialRecord.noteEnd(outcome, page)
+            openedByItself = false
+        }
         Defaults.set(seenKey, true)
         isPresented = false
     }
@@ -144,14 +184,37 @@ private fun IntroTutorialContent() {
     var movingBack by remember { mutableStateOf(false) }
     var leaving by remember { mutableStateOf(false) }
     var minutes by remember { mutableIntStateOf(RecommendedExercises.minutes) }
+    // The step the range test on the first slide is at, which tells that slide's pages
+    // apart for the statistics.
+    var rangePhase by remember { mutableStateOf(RangePhase.LowIntro) }
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     fun keepMinutes() = Defaults.set(RecommendedExercises.minutesKey, minutes)
     fun move(to: Int) {
         if (to !in 0 until slideCount) return
+        // The range test starts again from its first page whenever the tutorial comes
+        // back to it; said ahead of the slide changing, so the page noted on the way
+        // back isn't the step the test was left at.
+        if (to == 0) rangePhase = RangePhase.LowIntro
         movingBack = to < slide
         slide = to
     }
     fun advance() = move(slide + 1)
+    /** The page on screen, as the profile's statistics name it. */
+    val page = when (slide) {
+        0 -> when (rangePhase) {
+            RangePhase.LowIntro -> IntroTutorialRecord.Page.LowestNote
+            RangePhase.LowRecording -> IntroTutorialRecord.Page.SingLowestNote
+            RangePhase.HighIntro -> IntroTutorialRecord.Page.HighestNote
+            RangePhase.HighRecording -> IntroTutorialRecord.Page.SingHighestNote
+            RangePhase.Result -> IntroTutorialRecord.Page.VocalRange
+        }
+        1 -> IntroTutorialRecord.Page.PracticeGoal
+        2 -> IntroTutorialRecord.Page.Theme
+        3 -> IntroTutorialRecord.Page.Exercises
+        4 -> IntroTutorialRecord.Page.Customise
+        else -> IntroTutorialRecord.Page.Stuck
+    }
+    LaunchedEffect(page) { IntroTutorial.reached(page) }
     var lastSlideBounds by remember { mutableStateOf(IntRect.Zero) }
 
     Column(Modifier.fillMaxSize().background(palette.groupedBackground).systemBarsPadding()) {
@@ -182,6 +245,9 @@ private fun IntroTutorialContent() {
                         val towardsTrailing = if (rtl) -total else total
                         if (towardsTrailing < 0) {
                             if (slide < slideCount - 1) {
+                                // On the range test, which has no filled button below it, a
+                                // swipe does what "Skip" does, counted as a skip of its own kind.
+                                if (slide == 0) IntroTutorial.skipped(page, bySwipe = true)
                                 if (slide == 1) keepMinutes()
                                 advance()
                             }
@@ -215,7 +281,7 @@ private fun IntroTutorialContent() {
             label = "slide",
         ) { current ->
             when (current) {
-                0 -> VocalRangeTestContent(onFinish = { advance() })
+                0 -> VocalRangeTestContent(onFinish = { advance() }, onPhaseChange = { rangePhase = it })
                 1 -> SlideBody {
                     SlideHeader(Icons.Filled.CalendarMonth, L("Daily practice goal"), L("How long do you want to sing?"))
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(24.dp)) {
@@ -249,16 +315,18 @@ private fun IntroTutorialContent() {
         Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 8.dp), contentAlignment = Alignment.Center) {
             when (slide) {
                 0 -> Text(L("Skip"), style = TextStyles.headline, color = palette.secondaryLabel,
-                    modifier = Modifier.clickable { advance() }.padding(16.dp))
+                    modifier = Modifier.clickable { IntroTutorial.skipped(page, bySwipe = false); advance() }.padding(16.dp))
                 1 -> PrimaryButton(L("Continue"), { keepMinutes(); advance() }, Modifier.fillMaxWidth())
                 2, 3, 4 -> PrimaryButton(L("Continue"), { advance() }, Modifier.fillMaxWidth())
-                else -> PrimaryButton(L("Done"), { IntroTutorial.finish() }, Modifier.fillMaxWidth())
+                else -> PrimaryButton(L("Done"), { IntroTutorial.finish(IntroTutorialRecord.Outcome.Completed, page) }, Modifier.fillMaxWidth())
             }
         }
     }
     if (leaving) {
-        ChoiceDialog(L("Tutorial"), L("You can watch it again in Settings."), listOf(L("OK") to { IntroTutorial.finish() }),
-            onDismiss = { leaving = false }, cancelLabel = null)
+        ChoiceDialog(L("Skip Tutorial?"),
+            L("Essential features rely on things like your vocal range. Press and hold almost anything for a short explanation. You can watch it again in Settings."),
+            listOf(L("Skip") to { IntroTutorial.finish(IntroTutorialRecord.Outcome.Cancelled, page) }),
+            onDismiss = { leaving = false }, cancelLabel = L("Keep Watching"))
     }
 }
 
@@ -359,7 +427,7 @@ private fun PlaybackLookPreview(template: VisualTemplate, modifier: Modifier) {
         val rowH = (size.height / (hiPitch - loPitch + 1) * settings.verticalZoom).toFloat()
         val beatPx = (playbackBeatWidth * d * settings.horizontalZoom).toFloat()
         val layout = SceneLayout(size, if (settings.showKeyboard) playbackKeyboardWidth * d else 0f, rowH, beatPx, size.width / 3,
-            if (settings.followNotesVertically) previewCentre else (hiPitch + loPitch) / 2.0)
+            previewCentre)
         val spanPx = max(0f, layout.playheadX - layout.pianoW)
         val steps = max(2, (spanPx / (2 * d)).toInt())
         val beats = spanPx / layout.beatPx

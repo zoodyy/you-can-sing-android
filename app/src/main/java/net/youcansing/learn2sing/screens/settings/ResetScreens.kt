@@ -87,7 +87,7 @@ fun ResetSettingsScreen() {
             row("reset.everything") {
                 DangerRow(L("Delete Everything"), Icons.Filled.Delete, help = SettingsCatalog.help("reset.everything")) {
                     pending = PendingReset(
-                        L("Everything the four screens above delete, and everything you have on the server with it: your backup, your public profile, the exercises you shared and every like, download and score you sent."),
+                        L("Puts the app back to how it was when you first installed it, and deletes everything you have on the server: your backup, your public profile, the exercises you shared and every like, download and score you sent."),
                         L("Delete")) { AppScope.launch { DeleteEverything.run() } }
                 }
             }

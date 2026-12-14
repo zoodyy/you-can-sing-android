@@ -1,5 +1,8 @@
 package net.youcansing.learn2sing.screens.exercises
 
+import net.youcansing.learn2sing.ui.ExerciseLength
+import net.youcansing.learn2sing.model.limited
+import net.youcansing.learn2sing.model.TextLimit
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -109,7 +112,17 @@ object ExercisesTab {
     var newCategory by mutableStateOf<String?>(null)
     var categoryHint by mutableStateOf<String?>(null)
     var activeFilters by mutableStateOf<Set<ExerciseFilter>>(emptySet())
+    /** The lengths the list is held to, in seconds; null for every length. */
+    var lengthRange by mutableStateOf<IntRange?>(null)
+    var isPickingLength by mutableStateOf(false)
     var searchText by mutableStateOf("")
+
+    val isFilterOn: Boolean get() = activeFilters.isNotEmpty() || lengthRange != null
+
+    fun clearFilters() {
+        activeFilters = emptySet()
+        lengthRange = null
+    }
 
     init {
         nav.listeners += { old, new ->
@@ -150,7 +163,7 @@ object ExercisesTab {
     }
 
     fun addExercise() {
-        activeFilters = emptySet()
+        clearFilters()
         searchText = ""
         val exercise = ExerciseStore.add(L("New Exercise"))
         pendingNewExercise = exercise
@@ -239,7 +252,9 @@ private fun ExercisesScreen() {
     val activeFilters = ExercisesTab.activeFilters
     val query = ExercisesTab.searchText.trim()
     val isSearching = query.isNotEmpty()
-    val isFiltering = activeFilters.isNotEmpty() || isSearching
+    val lengthRange = ExercisesTab.lengthRange
+    val isFilterOn = ExercisesTab.isFilterOn
+    val isFiltering = isFilterOn || isSearching
 
     val exercisesAll = ExerciseStore.exercises
     val categories = ExerciseStore.categories
@@ -256,10 +271,17 @@ private fun ExercisesScreen() {
         return arranged.map { ExerciseListRow(it, ExerciseStore.notes(it.id), isFavourite = marksFavourites && it.id in favourites) }
     }
 
-    val filtered = if (activeFilters.isEmpty()) exercisesAll else exercisesAll.filter {
-        activeFilters.matches(it, ExerciseStore.isBundled(it.id), it.id in favourites)
+    fun matchesLength(e: Exercise): Boolean {
+        val range = lengthRange ?: return true
+        return ExerciseStore.shownLength(e)?.let { it in range } ?: false
     }
-    val exercises = remember(filtered, sort, isReversed, hardness) { sort.ordered(filtered, isReversed, hardness) }
+    val filtered = if (!isFilterOn) exercisesAll else exercisesAll.filter {
+        activeFilters.matches(it, ExerciseStore.isBundled(it.id), it.id in favourites) && matchesLength(it)
+    }
+    val revision = ExerciseStore.patternRevision
+    val exercises = remember(filtered, sort, isReversed, hardness, revision) {
+        sort.ordered(filtered, isReversed, hardness, ExerciseStore::shownLength)
+    }
     val sections: List<ExerciseListSection> = if (ignoresCategories) {
         val listed = if (isSearching) exercises.filter { matchesQuery(it) || (it.category in categories && categoryMatches(it.category)) } else exercises
         if (listed.isEmpty()) emptyList() else listOf(ExerciseListSection("", false, listed.size, rows(listed)))
@@ -286,9 +308,21 @@ private fun ExercisesScreen() {
 
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = if (query.isEmpty()) 1 else 0)
 
+    if (ExercisesTab.isPickingLength) {
+        val lengths = exercisesAll.mapNotNull { ExerciseStore.shownLength(it) }
+        val span = if (lengths.isEmpty()) 0..0 else lengths.min()..lengths.max()
+        ExerciseLengthSheet(lengthRange, span, sections.sumOf { it.totalCount },
+            onChange = { ExercisesTab.lengthRange = it }, onDismiss = { ExercisesTab.isPickingLength = false })
+    }
+
     Screen(
         title = L("Exercises"),
-        titleContent = { ReorderableTitle(L("Exercises"), isDragging) },
+        titleContent = {
+            ReorderableTitle(L("Exercises"), isDragging, net.youcansing.learn2sing.ui.TabTitleMenu(
+                L("Exercises Tab Settings"), net.youcansing.learn2sing.screens.settings.SettingsScreenID.ExercisesTab,
+                L("Opens a menu with this tab's settings and “Edit Categories”, where you add, rename, reorder and delete your categories."),
+                editCategories = { ExercisesTab.nav.push(ExerciseRoute.EditCategories) }))
+        },
         navigationIcon = { AddMenu() },
         actions = {
             FilterMenu()
@@ -304,8 +338,8 @@ private fun ExercisesScreen() {
         val emptyState: (androidx.compose.foundation.lazy.LazyListScope.() -> Unit)? = when {
             sections.isNotEmpty() -> null
             isSearching -> emptyStateItem(L("No Results for “%s”", query), L("Check the spelling or try a new search."))
-            activeFilters.isNotEmpty() -> emptyStateItem(L("No Matching Exercises"), L("No exercise matches the selected filters."),
-                L("Clear Filters")) { ExercisesTab.activeFilters = emptySet() }
+            isFilterOn -> emptyStateItem(L("No Matching Exercises"), L("No exercise matches the selected filters."),
+                L("Clear Filters"), Icons.Filled.FilterList) { ExercisesTab.clearFilters() }
             else -> null
         }
         ExerciseList(
@@ -355,7 +389,7 @@ fun SearchField(text: String, onChange: (String) -> Unit, prompt: String, modifi
         Box(Modifier.weight(1f)) {
             if (text.isEmpty()) Text(prompt, style = TextStyles.body, color = palette.secondaryLabel, maxLines = 1,
                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-            BasicTextField(text, onChange, singleLine = true, textStyle = TextStyles.body.copy(color = palette.label),
+            BasicTextField(text, { onChange(it.limited(TextLimit.search)) }, singleLine = true, textStyle = TextStyles.body.copy(color = palette.label),
                 cursorBrush = SolidColor(palette.accent), keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 modifier = Modifier.fillMaxWidth())
         }
@@ -367,11 +401,12 @@ fun SearchField(text: String, onChange: (String) -> Unit, prompt: String, modifi
 }
 
 private fun emptyStateItem(title: String, message: String, action: String? = null,
+                           icon: androidx.compose.ui.graphics.vector.ImageVector = Icons.Filled.Search,
                            onAction: () -> Unit = {}): androidx.compose.foundation.lazy.LazyListScope.() -> Unit = {
     item(key = "empty-state") {
         Column(Modifier.fillMaxWidth().padding(top = 100.dp, start = 32.dp, end = 32.dp),
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Icon(Icons.Filled.Search, null, tint = palette.secondaryLabel, modifier = Modifier.size(48.dp))
+            Icon(icon, null, tint = palette.secondaryLabel, modifier = Modifier.size(48.dp))
             Text(title, style = TextStyles.title2, color = palette.label, textAlign = TextAlign.Center)
             Text(message, style = TextStyles.subheadline, color = palette.secondaryLabel, textAlign = TextAlign.Center)
             action?.let { TextButton(onClick = onAction) { Text(it, color = palette.accent) } }
@@ -407,8 +442,8 @@ private fun FilterMenu() {
     }
     Box {
         IconButton(onClick = { open = true },
-            modifier = Modifier.explain(L("Narrows the list to where the exercises came from, to the ones you have shared, or to your favorites. The button is filled in while a filter is on."))) {
-            Icon(if (active.isEmpty()) Icons.Filled.FilterList else Icons.Filled.FilterAlt, L("Filter"))
+            modifier = Modifier.explain(L("Narrows the list to where the exercises came from, to the ones you have shared, to your favorites, or to a range of lengths. The button is filled in while a filter is on."))) {
+            Icon(if (ExercisesTab.isFilterOn) Icons.Filled.FilterAlt else Icons.Filled.FilterList, L("Filter"))
         }
         DropdownMenu(open, { open = false }) {
             MenuSectionLabel(L("Source"))
@@ -418,11 +453,25 @@ private fun FilterMenu() {
             ExerciseFilter.visibilityCases.forEach { CheckMenuItem(it.label, it in active, symbol(it.icon)) { toggle(it) } }
             MenuDivider()
             ExerciseFilter.favouriteCases.forEach { CheckMenuItem(it.label, it in active, symbol(it.icon)) { toggle(it) } }
-            if (active.isNotEmpty()) {
+            MenuDivider()
+            val range = ExercisesTab.lengthRange
+            DropdownMenuItem(
+                text = {
+                    Column {
+                        Text(L("Length"))
+                        if (range != null) Text(ExerciseLength.text(range), style = TextStyles.footnote, color = palette.secondaryLabel)
+                    }
+                },
+                // Laid out as the rows above: the place a check mark would take kept
+                // free, the symbol at the end.
+                leadingIcon = { androidx.compose.foundation.layout.Spacer(Modifier.padding(12.dp)) },
+                trailingIcon = { Icon(symbol("timer"), null) },
+                onClick = { open = false; ExercisesTab.isPickingLength = true })
+            if (ExercisesTab.isFilterOn) {
                 MenuDivider()
                 DropdownMenuItem(text = { Text(L("Clear Filters"), color = palette.destructive) },
                     leadingIcon = { Icon(Icons.Filled.Cancel, null, tint = palette.destructive) },
-                    onClick = { ExercisesTab.activeFilters = emptySet(); open = false })
+                    onClick = { ExercisesTab.clearFilters(); open = false })
             }
         }
     }
@@ -529,7 +578,7 @@ private fun CategoryNameField(category: String, isNew: Boolean, requester: Focus
         if (name.isEmpty()) Text(L("Name"), style = TextStyles.body, color = palette.tertiaryLabel)
         BasicTextField(
             value = name,
-            onValueChange = { name = it },
+            onValueChange = { name = it.limited(TextLimit.categoryName) },
             singleLine = true,
             textStyle = TextStyles.body.copy(color = palette.label),
             cursorBrush = SolidColor(palette.accent),

@@ -23,7 +23,7 @@ import java.util.Locale
 
 /** The screens of the Settings tab, each with the one it is opened from. */
 enum class SettingsScreenID {
-    Root, Profile, Audio, Instruments, DelayChoice, Visuals, Menus, Playback, Voice, HomeTab, ExercisesTab,
+    Root, Profile, Audio, Instruments, DelayChoice, Visuals, Menus, Playback, Voice, HomeTab, DifficultyRange, ExercisesTab,
     Backup, Reset, ResetScores, ResetSettings, ResetExercises, ResetHome, Language, Feedback;
 
     val parent: SettingsScreenID?
@@ -32,6 +32,7 @@ enum class SettingsScreenID {
             Profile, Audio, Visuals, Voice, HomeTab, ExercisesTab, Backup, Reset, Language, Feedback -> Root
             Instruments, DelayChoice -> Audio
             Menus, Playback -> Visuals
+            DifficultyRange -> HomeTab
             ResetScores, ResetSettings, ResetExercises, ResetHome -> Reset
         }
 
@@ -47,6 +48,7 @@ enum class SettingsScreenID {
             Playback -> L("Playback")
             Voice -> L("Voice")
             HomeTab -> L("Home Tab")
+            DifficultyRange -> L("Difficulty Range")
             ExercisesTab -> L("Exercises Tab")
             Backup -> L("Backup")
             Reset -> L("Reset")
@@ -146,6 +148,7 @@ object SettingsCatalog {
     private val picksPitchNameColor get() = showsPitches && !flag(VisualKeys.autoPitchNameColor, VisualDefaults.autoPitchNameColor)
     private val playheadIsDots get() = (Defaults.string(VisualKeys.playheadStyle) ?: VisualDefaults.playheadStyle) == PlayheadStyle.Dots.raw
     private val countsRepetitions get() = flag(VisualKeys.showRepetitionCounter, VisualDefaults.showRepetitionCounter)
+    private val showsTimeline get() = flag(VisualKeys.showTimeline, VisualDefaults.showTimeline)
     private val hasCustomVocalRange get() = Defaults.string(VocalRange.storageKey) == VocalRange.Custom.raw
     private val setsDelayByHand get() = !AutoMicDelay.isEnabled
     private val hasUsername get() = UserProfile.currentUsername.isNotEmpty()
@@ -154,6 +157,21 @@ object SettingsCatalog {
     fun pitchDetectionKey(detection: PitchDetection) = "voice.pitchDetection.${detection.raw}"
     fun resetCategoryKey(category: ResettableSettings) = "reset.settings.${category.name.replaceFirstChar { it.lowercase() }}"
     fun languageKey(language: AppLanguage) = "language.${language.code}"
+
+    /** The Settings row that leads to the Language screen. In any language but English it
+     *  carries the English word as well, "Sprache (Language)", so someone who picked a
+     *  language they can't read by mistake can still find the way back. */
+    val languageRowTitle: String
+        get() {
+            val title = L("Language")
+            return if (LanguageManager.language == AppLanguage.English) title else "$title (Language)"
+        }
+
+    /** Automatic's row in the app's language, "Automatisch (Deutsch)". */
+    fun automaticLanguageTitle(language: AppLanguage): String = L("Automatic (%s)", language.nativeNameInline)
+
+    /** The same row's English line, "Automatic (German)". */
+    fun automaticLanguageEnglishTitle(language: AppLanguage): String = "Automatic (${language.englishNameInline})"
 
     private fun build(): List<SettingsEntry> {
         val list = ArrayList<SettingsEntry>()
@@ -172,7 +190,7 @@ object SettingsCatalog {
         add("exercisesTab", SettingsScreenID.Root, title = L("Exercises Tab"), help = L("How the Exercises tab is put together: its categories, and how your favorites are marked and ordered."))
         add("reset", SettingsScreenID.Root, title = L("Reset"), help = L("Delete your scores, exercises and Home tab lists, or put your settings back to how the app started out."))
         add("backup", SettingsScreenID.Root, title = L("Backup"), help = L("Export your exercise library to a file, or import one."))
-        add("language", SettingsScreenID.Root, title = L("Language"), help = L("The language the app is displayed in. Kept on this device only."))
+        add("language", SettingsScreenID.Root, title = languageRowTitle, help = L("The language the app is displayed in. Kept on this device only."))
         add("tutorial", SettingsScreenID.Root, title = L("Tutorial"), help = L("Play the introduction the app opens with on its first launch again."))
         add("feedback", SettingsScreenID.Root, title = L("Request a New Feature / Report a Bug"), help = L("Write to the developer: report something that's broken, ask for a feature, or say what you make of the app."))
 
@@ -183,23 +201,22 @@ object SettingsCatalog {
         heading("profile.blockedUsers", SettingsScreenID.Profile, L("Blocked Users"), L("The users you blocked from a report. You don't see their exercises or profile anywhere in the app until you unblock them."))
 
         val routeHelp = L("“Automatic” uses connected earphones (e.g. AirPods) when available, otherwise the phone.")
-        add("audio.instruments", SettingsScreenID.Audio, title = L("Instruments"), help = L("Choose the sound that plays the notes, or upload your own."))
+        add("audio.instruments", SettingsScreenID.Audio, title = L("Instruments"), help = L("Choose the sound that plays the notes."))
+        add("audio.scoreSounds", SettingsScreenID.Audio, title = L("Score sounds"),
+            help = L("Plays ticks while your score counts up and a sound as it lands. Good news adds a few notes, and a personal record or 100% a fanfare."))
         heading("section.audio.devices", SettingsScreenID.Audio, L("Devices"))
         add("audio.speaker", SettingsScreenID.Audio, L("Devices"), L("Speaker"), routeHelp)
         add("audio.microphone", SettingsScreenID.Audio, L("Devices"), L("Microphone"), routeHelp)
         heading("section.audio.scoring", SettingsScreenID.Audio, L("Scoring"))
         add("audio.autoMicDelay", SettingsScreenID.Audio, L("Scoring"), L("Automatically recognize microphone delay"),
-            L("Sets the delay below for you: every exercise you play to the end is scored at every delay it could have been sung at, and the one that scores highest is kept. Turn it off to measure the delay yourself and type it in."))
+            L("Sets the delay below for you: every exercise you play to the end is scored at every delay it could have been sung at, and you get the highest of those scores. The delay below is the average of your last 15 runs with the same microphone and speaker, leaving out any that are far off the rest. Turn it off to measure the delay yourself and type it in."))
         add("audio.micDelay", SettingsScreenID.Audio, L("Scoring"), L("Microphone delay"),
             L("Compensates for the lag between singing and pitch detection. Only the score is affected, playback and visuals are unchanged. While the setting above is on it is worked out for you and can't be edited here."))
         add("audio.delayTest", SettingsScreenID.Audio, L("Scoring"), L("Test for Delay"),
             L("Compensates for the lag between singing and pitch detection. Only the score is affected — playback and visuals are unchanged. Run the test to measure it automatically."), { setsDelayByHand })
 
-        val builtInHelp = L("Tap the name to play the exercises' notes with this sound. The speaker plays a sample of it.")
-        heading("section.instruments.builtIn", SettingsScreenID.Instruments, L("Built-in"))
-        heading("section.instruments.custom", SettingsScreenID.Instruments, L("Custom"),
-            L("Upload an MP3 or WAV file containing a single sound. Playback shifts it up and down from its pitch to reach every note. After uploading, set the pitch the recording actually has."))
-        for (instrument in Instrument.entries) add(instrumentKey(instrument), SettingsScreenID.Instruments, L("Built-in"), instrument.title, builtInHelp)
+        val instrumentHelp = L("Tap the name to play the exercises' notes with this sound. The speaker plays a sample of it.")
+        for (instrument in Instrument.entries) add(instrumentKey(instrument), SettingsScreenID.Instruments, title = instrument.title, help = instrumentHelp)
 
         heading("section.delay.choose", SettingsScreenID.DelayChoice, L("Choose a Test"), available = { setsDelayByHand })
         add("delay.sung", SettingsScreenID.DelayChoice, L("Choose a Test"), L("Sing an Exercise (Recommended)"),
@@ -225,7 +242,6 @@ object SettingsCatalog {
         heading("section.playback.zoom", SettingsScreenID.Playback, L("Zoom & Position"))
         add("playback.verticalZoom", SettingsScreenID.Playback, L("Zoom & Position"), L("Vertical zoom"), L("How tall a pitch is. Turn it up to spread the notes apart, down to fit more of your range on screen."))
         add("playback.horizontalZoom", SettingsScreenID.Playback, L("Zoom & Position"), L("Horizontal zoom"), L("How wide a beat is. Turn it down to see more of what is coming."))
-        add("playback.followVertical", SettingsScreenID.Playback, L("Zoom & Position"), L("Follow notes vertically"), L("Scrolls the screen up and down so the notes being sung stay in the middle. Off, the whole exercise is shown at once."))
         heading("section.playback.background", SettingsScreenID.Playback, L("Background"))
         add("playback.showLines", SettingsScreenID.Playback, L("Background"), L("Show horizontal lines"), L("Draws a striped lane for every pitch behind the notes, like piano keys laid on their side."))
         add("playback.background", SettingsScreenID.Playback, L("Background"), L("Background color"), L("The color behind the notes while the lanes are switched off."), { !showsLines })
@@ -252,8 +268,10 @@ object SettingsCatalog {
         add("playback.showRepetitions", SettingsScreenID.Playback, L("Repetitions"), L("Show repetition counter"), repetitionHelp)
         add("playback.repetitionPosition", SettingsScreenID.Playback, L("Repetitions"), L("Position"), repetitionHelp, { countsRepetitions })
         heading("section.playback.screen", SettingsScreenID.Playback, L("Screen"))
-        add("playback.hideTabBar", SettingsScreenID.Playback, L("Screen"), L("Hide tab bar"),
-            L("Hides the Home, Exercises, Community and Settings tabs at the bottom of the screen while an exercise plays."))
+        add("playback.showTimeline", SettingsScreenID.Playback, L("Screen"), L("Timeline"),
+            L("Shows a bar along the bottom of the playback screen that fills up as the exercise plays, so you can see how far through it you are."))
+        add("playback.timelineColor", SettingsScreenID.Playback, L("Screen"), L("Timeline color"),
+            L("Sets the color of the timeline, both while an exercise plays and on the screen the Review button opens."), { showsTimeline })
         heading("section.playback.templates", SettingsScreenID.Playback, L("Templates"))
         add("playback.saveTemplate", SettingsScreenID.Playback, L("Templates"), L("Save Current as Template"),
             L("Tap a template to switch to it, or tap the selected one to deselect it. While a template is selected, the settings on this screen are saved into it as you change them."))
@@ -282,9 +300,11 @@ object SettingsCatalog {
         add("homeTab.practiceGoal", SettingsScreenID.HomeTab, L("Recommendations"), L("Daily practice goal"),
             L("How long you mean to practice a day. The Home tab's “Recommended” category suggests exercises adding up to at least this long, pitched at your skill level and steering clear of the ones you've sung lately, above all the ones you've sung over and over. A day of the Home tab's “Time Spent Singing” is filled in and checked off once you have practiced this much."))
         add("homeTab.autoWhitelist", SettingsScreenID.HomeTab, L("Recommendations"), L("Automatically whitelisted exercises"),
-            L("Which exercises are whitelisted for you: switching a group on whitelists everything in it, including what was already in your library, and switching it off takes them out again. Exercises you check or uncheck yourself below are left as you left them."))
+            L("Which exercises are whitelisted for you: switching a group on whitelists everything in it, including what was already in your library, and switching it off takes them out again. Some bundled exercises are left out until you check them below: those in “Harmonies”, many of the scales, and the lip and tongue trills, which pitch detection struggles to follow. Exercises you check or uncheck yourself below are left as you left them."))
         add("homeTab.whitelist", SettingsScreenID.HomeTab, L("Recommendations"), L("Whitelisted exercises"),
             L("The exercises recommendations are picked from. The groups picked above are checked for you; tap an exercise to add or remove it yourself, which the groups then leave alone."))
+        add("homeTab.difficultyRange", SettingsScreenID.HomeTab, L("Recommendations"), L("Difficulty range"),
+            L("How hard the exercises the Home tab's “Recommended” category suggests may be. “Auto” works the range out from your skill level; tap to see it, or to set your own. Exercises without stars yet are suggested whatever the range."))
         add("homeTab.limitScales", SettingsScreenID.HomeTab, L("Recommendations"), L("Limit scales to 1/3"),
             L("At most a third of the exercises the Home tab's “Recommended” category suggests are from the “Scales” category. More scales are only added when there aren't enough other whitelisted exercises to reach your daily practice goal."))
         heading("section.homeTab.newForYou", SettingsScreenID.HomeTab, L("New for You"))
@@ -293,6 +313,14 @@ object SettingsCatalog {
         add("homeTab.newForYouCount", SettingsScreenID.HomeTab, L("New for You"), L("Number of exercises in New for You"),
             L("How many exercises the Home tab's “New for You” category lists, up to 25. They are the community's hottest exercises closest to your skill level."))
 
+        add("difficultyRange.skillLevel", SettingsScreenID.DifficultyRange, null, L("Your skill level"),
+            L("How hard an exercise you can handle, worked out from your scores and shown with the same stars as an exercise's difficulty. Recommendations are picked around it."))
+        add("difficultyRange.auto", SettingsScreenID.DifficultyRange, null, L("Auto"),
+            L("Works the range out from your skill level: up to one and a half stars harder than your level, with no limit on how easy. Turn it off to set your own. Either way, recommendations are picked around your skill level, or around the nearest difficulty in the range when your level is outside it."))
+        add("difficultyRange.lowest", SettingsScreenID.DifficultyRange, null, L("Lowest difficulty"),
+            L("The easiest an exercise the Home tab's “Recommended” category suggests may be. With “Auto” on there is no lower limit; turn it off to set one in half stars."))
+        add("difficultyRange.highest", SettingsScreenID.DifficultyRange, null, L("Highest difficulty"),
+            L("The hardest an exercise the Home tab's “Recommended” category suggests may be. With “Auto” on it is one and a half stars above your skill level; turn it off to set it yourself in half stars."))
         add("exercisesTab.customise", SettingsScreenID.ExercisesTab, title = L("Customize your Exercises tab"),
             help = L("Which categories the Exercises tab has, their names and the order they come in. The same screen opens by pressing and holding a category name on the Exercises tab."))
         heading("section.exercisesTab.favourites", SettingsScreenID.ExercisesTab, L("Favorites"))
@@ -310,7 +338,7 @@ object SettingsCatalog {
         add("reset.exercises", SettingsScreenID.Reset, title = L("Exercises"), help = L("Delete the exercises you made or downloaded, and undo your changes to the ones that came with the app."))
         add("reset.home", SettingsScreenID.Reset, title = L("Home"), help = L("Clear the Home tab's favorites, routines and recently played list."))
         add("reset.everything", SettingsScreenID.Reset, title = L("Delete Everything"),
-            help = L("Does what all four screens above do at once, and deletes what you have on the server too: the backup a new install would bring your library back from, your public profile, the exercises you shared and every like, download and score you sent. The only thing left is the ID your device was given, which lives outside the app."))
+            help = L("Puts the app back exactly as a new install finds it, every setting and the introduction included, and deletes what you have on the server too: the backup a new install would bring your library back from, your public profile, the exercises you shared and every like, download and score you sent. The only thing left is the ID your device was given, which lives outside the app."))
         heading("section.reset.scores", SettingsScreenID.ResetScores, L("Recorded Scores"))
         add("reset.scores.all", SettingsScreenID.ResetScores, title = L("Delete All Scores"),
             help = L("Deletes the scores of every exercise, including any left behind by exercises you have since deleted. The exercises themselves are kept."))
@@ -336,6 +364,8 @@ object SettingsCatalog {
             help = L("Marks every book lesson as unfinished again, so the Home tab's “Book Lessons” recommends from the first lesson."))
 
         heading("section.language.app", SettingsScreenID.Language, L("App Language"))
+        add("language.automatic", SettingsScreenID.Language, L("App Language"), automaticLanguageTitle(LanguageManager.deviceLanguage),
+            L("Shows the app in the language your device is set to, or in English if the app isn't available in that language. When you change your device's language, the app changes with it."))
         for (language in AppLanguage.entries) add(languageKey(language), SettingsScreenID.Language, L("App Language"), language.nativeName, language.englishName)
 
         add("feedback.type", SettingsScreenID.Feedback, title = L("Type"),

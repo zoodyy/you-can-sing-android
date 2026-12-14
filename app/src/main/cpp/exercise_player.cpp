@@ -156,20 +156,30 @@ bool ExercisePlayer::begin(int deviceId) {
 }
 
 void ExercisePlayer::pauseForBackground() {
-    isSuspended_.store(true);
+    {
+        // The playhead stops here, and the beat is read at this moment until playback
+        // goes on (see `currentBeat`). A second pause, as the app goes to the
+        // background while already paused, keeps the moment of the first.
+        std::lock_guard<std::mutex> guard(clockMutex_);
+        if (!isSuspended_.load()) {
+            suspendedAtNs_ = monotonicNs();
+            isSuspended_.store(true);
+        }
+    }
     std::lock_guard<std::mutex> guard(streamMutex_);
     if (stream_) stream_->requestPause();
 }
 
 void ExercisePlayer::resumeFromBackground() {
     if (!shouldRun_.load()) return;
-    isSuspended_.store(false);
     lock_.lock();
     // The next render re-anchors the screen's clock to the playhead; until it does
-    // the old anchor is stale, so the screen holds its last frame.
+    // the old anchor is stale, so the screen holds its last frame. Dropped before the
+    // pause ends, so the stale anchor is never read against the time now.
     needsStartCapture_ = true;
     startCaptured_.store(false);
     lock_.unlock();
+    isSuspended_.store(false);
     std::lock_guard<std::mutex> guard(streamMutex_);
     if (!stream_) openStream(deviceId_);
     if (stream_) stream_->requestStart();
@@ -489,6 +499,17 @@ bool ExercisePlayer::estimateStartNs(int64_t* out, bool* accurate) {
 bool ExercisePlayer::currentBeat(double bpm, double leadIn, double* beat) {
     if (!startCaptured_.load()) return false;
     std::lock_guard<std::mutex> guard(clockMutex_);
+    // Paused, the playhead stands where it stopped: the clock is read at that moment
+    // rather than now, which it would run on past as if the exercise were playing.
+    // Anything that redraws the screen meanwhile (coming back to the app does) then
+    // shows the notes where they stopped.
+    if (isSuspended_.load()) {
+        // An anchor taken before the start the render captured last is another
+        // run's: the screen keeps its last frame instead.
+        if (!anchorValid_ || captureGeneration_.load() != seenGeneration_) return false;
+        *beat = double(suspendedAtNs_ - anchorNs_) / 1e9 * (bpm / 60.0) - leadIn;
+        return true;
+    }
     const int64_t now = monotonicNs();
     const int generation = captureGeneration_.load();
     if (generation != seenGeneration_) {

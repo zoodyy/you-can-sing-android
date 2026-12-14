@@ -6,9 +6,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.calculateCentroid
-import androidx.compose.foundation.gestures.calculatePan
-import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,6 +15,7 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -33,6 +31,7 @@ import androidx.compose.material.icons.filled.KeyboardDoubleArrowRight
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -40,10 +39,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
@@ -62,7 +67,14 @@ import net.youcansing.learn2sing.model.loPitch
 import net.youcansing.learn2sing.model.micDelayBeats
 import net.youcansing.learn2sing.model.microphoneDelayKey
 import net.youcansing.learn2sing.store.localizedName
+import net.youcansing.learn2sing.ui.AppChrome
+import net.youcansing.learn2sing.ui.PanAxes
+import net.youcansing.learn2sing.ui.PanZoomCamera
+import net.youcansing.learn2sing.ui.PanZoomLimits
+import net.youcansing.learn2sing.ui.PanZoomPoint
+import net.youcansing.learn2sing.ui.PanZoomShot
 import net.youcansing.learn2sing.ui.RepeatingButton
+import net.youcansing.learn2sing.ui.panZoomTouches
 import net.youcansing.learn2sing.ui.TextStyles
 import net.youcansing.learn2sing.ui.explain
 import net.youcansing.learn2sing.visuals.VisualSettings
@@ -71,17 +83,16 @@ import net.youcansing.learn2sing.visuals.playbackKeyboardWidth
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
-private class Camera(var playheadBeat: Double, var centerPitch: Double, var horizontalZoom: Double = 1.0,
-                     var verticalZoom: Double = 1.0)
-
-private class Content(val firstBeat: Double, val lastBeat: Double, val lowPitch: Double, val highPitch: Double)
+private class Content(val beats: ClosedFloatingPointRange<Double>, val lowPitch: Double, val highPitch: Double)
 
 /**
  * The run just sung as a still picture: the whole exercise with the singer's pitch drawn
- * over it, dragged around and pinched to zoom (horizontally or vertically, by the angle
- * of the fingers). With `onCalibrationDone` it is the sung delay test, with arrows that
- * slide the singing along until it lines up with the notes.
+ * over it, dragged around and pinched to zoom (sideways, up and down, or both, by how the
+ * fingers lie), with a timeline along the foot that a drag jumps along — moving up and
+ * down as playback did there. With `onCalibrationDone` it is the sung delay test, with
+ * arrows that slide the singing along until it lines up with the notes.
  */
 @Composable
 fun ExerciseReviewScreen(
@@ -93,6 +104,9 @@ fun ExerciseReviewScreen(
     repeatLayout: RepeatLayout,
     lookAheadMs: Double = 0.0,
     scoredDelayMs: Double? = null,
+    ghosts: List<MIDINote> = emptyList(),
+    /** The centres playback moved to, one a repetition, which the timeline follows. */
+    repetitionCenters: DoubleArray = DoubleArray(0),
     onCalibrationDone: ((Double) -> Unit)? = null,
     onClose: () -> Unit,
 ) {
@@ -101,54 +115,106 @@ fun ExerciseReviewScreen(
     var calibrationMs by remember { mutableStateOf<Double?>(null) }
     val delayMs = calibrationMs ?: scoredDelayMs ?: micDelayMs
     val lineShift = micDelayBeats(delayMs + lookAheadMs, bpm)
-    var camera by remember { mutableStateOf<Camera?>(null) }
-    var cameraTick by remember { mutableStateOf(0) }
+    val showsTimeline = onCalibrationDone == null
+    val camera = remember { PanZoomCamera() }
+    val cameraTouched = remember { booleanArrayOf(false) }
+    var isScrubbing by remember { mutableStateOf(false) }
     val density = LocalDensity.current
     val d = density.density
+    camera.density = d.toDouble()
     val paints = remember(d) { ScenePaints(d, visuals.textFont) }
     val safeTop = with(density) { WindowInsets.statusBars.asPaddingValues().calculateTopPadding().toPx() } + 64 * d
+    // Under the tab bar's place, which the review has to itself, the system's bar.
+    val safeBottom = if (onCalibrationDone == null && AppChrome.isTabBarHidden)
+        with(density) { WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding().toPx() } else 0f
     val canvasSize = remember { FloatArray(2) }
+    val contentCache = remember { arrayOfNulls<Pair<Double, Content>>(1) }
+    val centerTrack = remember(samples) { arrayOfNulls<PlaybackCenterTrack>(1) }
 
     BackHandler(onBack = onClose)
 
     val keyboardWidth = if (visuals.showKeyboard) playbackKeyboardWidth * d else 0f
     fun playheadX(width: Float) = width / 3
-    fun beatWidth(zoom: Double) = (playbackBeatWidth * d * visuals.horizontalZoom * zoom).toFloat()
-    fun rowHeight(height: Float, zoom: Double) = (height / (hiPitch - loPitch + 1) * visuals.verticalZoom * zoom).toFloat()
-    fun centerY(height: Float, safeBottom: Float) = (height + safeTop - safeBottom) / 2
+    fun beatWidth(zoom: Double) = playbackBeatWidth * d * visuals.horizontalZoom * zoom
+    fun rowHeight(height: Float, zoom: Double) = height / (hiPitch - loPitch + 1) * visuals.verticalZoom * zoom
+    fun centerY(height: Float) = (height + safeTop - safeBottom) / 2
+    fun rowsDown(pitch: Double) = hiPitch - pitch
 
     fun measureContent(): Content {
+        contentCache[0]?.let { (shift, content) -> if (shift == lineShift) return content }
         var first = Double.POSITIVE_INFINITY
         var last = Double.NEGATIVE_INFINITY
-        notes.forEach { first = min(first, it.beat); last = max(last, it.beat + it.length) }
+        for (note in notes + ghosts) { first = min(first, note.beat); last = max(last, note.beat + note.length) }
         texts.forEach { first = min(first, it.centreBeat); last = max(last, it.centreBeat) }
         samples.firstOrNull { !it.pitch.isNaN() }?.let { first = min(first, it.beat - lineShift) }
         samples.lastOrNull { !it.pitch.isNaN() }?.let { last = max(last, it.beat - lineShift) }
         if (first > last) { first = 0.0; last = 0.0 }
         var low = Double.POSITIVE_INFINITY
         var high = Double.NEGATIVE_INFINITY
-        notes.forEach { low = min(low, it.pitch.toDouble()); high = max(high, it.pitch.toDouble()) }
+        for (note in notes + ghosts) { low = min(low, note.pitch.toDouble()); high = max(high, note.pitch.toDouble()) }
         texts.forEach { low = min(low, it.pitch.toDouble()); high = max(high, it.pitch.toDouble()) }
         samples.forEach { if (!it.pitch.isNaN()) { low = min(low, it.pitch); high = max(high, it.pitch) } }
         if (low > high) { low = (hiPitch + loPitch) / 2.0; high = low }
-        return Content(first, last, low, high)
+        return Content(first..last, low, high).also { contentCache[0] = lineShift to it }
     }
 
-    fun clamp(cam: Camera, content: Content) {
-        cam.playheadBeat = min(max(cam.playheadBeat, content.firstBeat), content.lastBeat)
-        cam.centerPitch = min(max(cam.centerPitch, content.lowPitch), content.highPitch)
+    fun focusPoint(width: Float, height: Float) = PanZoomPoint(playheadX(width).toDouble(), centerY(height).toDouble())
+    /** The beat at the playhead and the pitch at the centre, in `shot`. */
+    fun focus(shot: PanZoomShot, width: Float, height: Float): Pair<Double, Double> {
+        val point = focusPoint(width, height)
+        val content = shot.content(point.x, point.y)
+        return content.x to hiPitch - content.y
+    }
+    fun shot(beat: Double, pitch: Double, zoomX: Double, zoomY: Double, width: Float, height: Float) =
+        PanZoomShot.holding(PanZoomPoint(beat, rowsDown(pitch)), focusPoint(width, height), zoomX, zoomY)
+
+    fun framedFocus(width: Float, content: Content): Pair<Double, Double> {
+        val firstNote = (notes + ghosts).minOfOrNull { it.beat } ?: content.beats.start
+        val lead = (playheadX(width) - keyboardWidth) / beatWidth(1.0)
+        val playhead = min(max(firstNote + lead, content.beats.start), content.beats.endInclusive)
+        PlaybackCenterTrack.center(playhead, samples, repeatLayout, repetitionCenters)?.let { return playhead to it }
+        val pitches = notes.map { it.pitch }
+        val center = if (pitches.isNotEmpty()) (pitches.min() + pitches.max()) / 2.0 else (content.lowPitch + content.highPitch) / 2
+        return playhead to center
+    }
+    fun framedShot(width: Float, height: Float, content: Content): PanZoomShot {
+        val (beat, pitch) = framedFocus(width, content)
+        return shot(beat, pitch, beatWidth(1.0), rowHeight(height, 1.0), width, height)
+    }
+    fun displayedShot(shot: PanZoomShot, width: Float, height: Float, content: Content) =
+        if (camera.isPlaced) shot else framedShot(width, height, content)
+
+    fun limits(width: Float, height: Float, content: Content): PanZoomLimits {
+        val focus = focusPoint(width, height)
+        val playbackX = beatWidth(1.0)
+        val playbackY = rowHeight(height, 1.0)
+        return PanZoomLimits(
+            PanZoomLimits.Dimension(min(6.0 * d, playbackX)..max(400.0 * d, playbackX),
+                content.beats, focus.x),
+            PanZoomLimits.Dimension(min(3.0 * d, playbackY)..max(90.0 * d, playbackY),
+                rowsDown(content.highPitch)..rowsDown(content.lowPitch), focus.y),
+        )
     }
 
-    fun resolvedCamera(width: Float, content: Content): Camera {
-        val cam = camera ?: run {
-            val pitches = notes.map { it.pitch }
-            val center = if (pitches.isNotEmpty()) (pitches.min() + pitches.max()) / 2.0 else (content.lowPitch + content.highPitch) / 2
-            val firstNote = notes.minOfOrNull { it.beat } ?: content.firstBeat
-            Camera(firstNote + (playheadX(width) - keyboardWidth) / beatWidth(1.0), center)
+    fun cameraFocus(): Pair<Double, Double>? {
+        if (!camera.isPlaced || canvasSize[0] <= 0 || canvasSize[1] <= 0) return null
+        return focus(camera.shot, canvasSize[0], canvasSize[1])
+    }
+
+    fun placeCamera(kept: Pair<Double, Double>? = null) {
+        val width = canvasSize[0]
+        val height = canvasSize[1]
+        if (width <= 0 || height <= 0) return
+        val content = measureContent()
+        camera.update(width.toDouble(), height.toDouble(), limits(width, height, content))
+        if (!cameraTouched[0]) {
+            camera.jump(framedShot(width, height, content))
+        } else if (kept != null) {
+            camera.jump(shot(kept.first, kept.second, camera.shot.zoomX, camera.shot.zoomY, width, height))
         }
-        clamp(cam, content)
-        return cam
     }
+    // The delay test slides the sung line, and the run's ends with it.
+    LaunchedEffect(lineShift, safeBottom) { placeCamera(cameraFocus()) }
 
     fun pitchAt(beat: Double): Double? {
         if (samples.isEmpty()) return null
@@ -165,58 +231,35 @@ fun ExerciseReviewScreen(
         return nearest.pitch
     }
 
-    val safeBottom = 0f
-    val gestures = Modifier.pointerInput(samples, notes) {
-        awaitEachGesture {
-            awaitFirstDown(requireUnconsumed = false)
-            var axisHorizontal: Boolean? = null
-            do {
-                val event = awaitPointerEvent()
-                val pressed = event.changes.filter { it.pressed }
-                if (pressed.size >= 2) {
-                    if (axisHorizontal == null) {
-                        val a = pressed[0].position
-                        val b = pressed[1].position
-                        axisHorizontal = abs(b.x - a.x) >= abs(b.y - a.y)
-                    }
-                    val zoom = event.calculateZoom()
-                    val centroid = event.calculateCentroid()
-                    if (zoom != 1f && zoom > 0) {
-                        val content = measureContent()
-                        val cam = resolvedCamera(canvasSize[0], content)
-                        if (axisHorizontal == true) {
-                            val offset = centroid.x - playheadX(canvasSize[0])
-                            val anchor = cam.playheadBeat + offset / beatWidth(cam.horizontalZoom)
-                            val base = beatWidth(1.0)
-                            cam.horizontalZoom = (cam.horizontalZoom * zoom).coerceIn((6 * d / base).toDouble(), (400 * d / base).toDouble())
-                            cam.playheadBeat = anchor - offset / beatWidth(cam.horizontalZoom)
-                        } else {
-                            val offset = centroid.y - centerY(canvasSize[1], safeBottom)
-                            val anchor = cam.centerPitch - offset / rowHeight(canvasSize[1], cam.verticalZoom)
-                            val base = rowHeight(canvasSize[1], 1.0)
-                            cam.verticalZoom = (cam.verticalZoom * zoom).coerceIn((3 * d / base).toDouble(), (90 * d / base).toDouble())
-                            cam.centerPitch = anchor + offset / rowHeight(canvasSize[1], cam.verticalZoom)
-                        }
-                        clamp(cam, content)
-                        camera = cam
-                        cameraTick++
-                    }
-                    pressed.forEach { if (it.positionChanged()) it.consume() }
-                } else if (pressed.size == 1 && axisHorizontal == null) {
-                    val pan = event.calculatePan()
-                    if (pan != Offset.Zero) {
-                        val content = measureContent()
-                        val cam = resolvedCamera(canvasSize[0], content)
-                        cam.playheadBeat -= pan.x / beatWidth(cam.horizontalZoom)
-                        cam.centerPitch += pan.y / rowHeight(canvasSize[1], cam.verticalZoom)
-                        clamp(cam, content)
-                        camera = cam
-                        cameraTick++
-                        pressed.forEach { it.consume() }
-                    }
-                }
-            } while (event.changes.any { it.pressed })
-        }
+    fun timelineProgress(shot: PanZoomShot): Double {
+        val width = canvasSize[0]
+        val height = canvasSize[1]
+        if (width <= 0 || height <= 0) return 0.0
+        val content = measureContent()
+        val beat = focus(displayedShot(shot, width, height, content), width, height).first
+        return PlaybackTimeline.progress(beat, content.beats)
+    }
+
+    fun jump(fraction: Double) {
+        val width = canvasSize[0]
+        val height = canvasSize[1]
+        if (width <= 0 || height <= 0) return
+        val content = measureContent()
+        val current = displayedShot(camera.shot, width, height, content)
+        val beats = content.beats
+        val beat = beats.start + min(max(fraction, 0.0), 1.0) * (beats.endInclusive - beats.start)
+        val track = centerTrack[0] ?: PlaybackCenterTrack(samples, repeatLayout, repetitionCenters).also { centerTrack[0] = it }
+        val pitch = track.center(beat) ?: focus(current, width, height).second
+        cameraTouched[0] = true
+        // Held over the run's beats and pitches by the camera's own limits.
+        camera.jump(shot(beat, pitch, current.zoomX, current.zoomY, width, height))
+    }
+
+    fun scrub(x: Float) {
+        val (start, end) = PlaybackTimeline.ends(canvasSize[0], keyboardWidth, d)
+        if (end <= start) return
+        isScrubbing = true
+        jump(((x - start) / (end - start)).toDouble())
     }
 
     Column(Modifier.fillMaxSize().background(Color.Black)) {
@@ -224,17 +267,24 @@ fun ExerciseReviewScreen(
             Canvas(
                 Modifier
                     .fillMaxSize()
-                    .explain(L("The whole exercise with the pitch you sang drawn over it. Drag to move around, pinch to zoom."))
-                    .then(gestures)
+                    .onSizeChanged {
+                        val kept = cameraFocus()
+                        canvasSize[0] = it.width.toFloat()
+                        canvasSize[1] = it.height.toFloat()
+                        placeCamera(kept)
+                    }
+                    .explain(if (showsTimeline)
+                        L("The whole exercise with the pitch you sang drawn over it. Drag to move around, pinch to zoom, or drag along the timeline at the bottom to jump to any point.")
+                    else L("The whole exercise with the pitch you sang drawn over it. Drag to move around, pinch to zoom."))
+                    // One finger moves the view anywhere on it: there's nothing to draw with here.
+                    .panZoomTouches(camera, oneFingerAxes = { PanAxes.both },
+                        onNavigationBegan = { cameraTouched[0] = true })
             ) {
-                cameraTick
-                canvasSize[0] = size.width
-                canvasSize[1] = size.height
                 val content = measureContent()
-                val cam = resolvedCamera(size.width, content)
-                val layout = SceneLayout(size, keyboardWidth, rowHeight(size.height, cam.verticalZoom),
-                    beatWidth(cam.horizontalZoom), playheadX(size.width), cam.centerPitch, centerY(size.height, safeBottom))
-                val beat = cam.playheadBeat
+                val shown = displayedShot(camera.shot, size.width, size.height, content)
+                val (beat, pitch) = focus(shown, size.width, size.height)
+                val layout = SceneLayout(size, keyboardWidth, shown.zoomY.toFloat(), shown.zoomX.toFloat(),
+                    playheadX(size.width), pitch, centerY(size.height))
                 val leftBeat = beat + (layout.pianoW - layout.playheadX) / layout.beatPx - 2.0
                 val rightBeat = beat + (size.width - layout.playheadX) / layout.beatPx + 2.0
                 val r = min(layout.rowH * 0.85f, 11 * d)
@@ -246,11 +296,24 @@ fun ExerciseReviewScreen(
                     shifted += PitchSample(sampleBeat, sample.pitch)
                 }
                 val trail = trailPath(shifted, layout, beat, r, size.height)
-                val totalReps = max(1, exercise.repeatCount)
+                val totalReps = max(1, repeatLayout.count)
                 val repetition = if (totalReps > 1 && repeatLayout.count > 0)
                     (min(totalReps - 1, repeatLayout.index(beat)) + 1) to totalReps else null
+                val timeline = if (showsTimeline)
+                    PlaybackTimelineMark(PlaybackTimeline.progress(beat, content.beats), showsHandle = isScrubbing) else null
                 drawPlaybackScene(layout, beat, notes, texts, trail, pitchAt(beat), visuals, paints, d,
-                    repetition, safeTop, safeBottom, safeTop - 10 * d, repeatLayout)
+                    repetition, safeTop, safeBottom, safeTop - 10 * d, repeatLayout, ghosts = ghosts, timeline = timeline)
+            }
+            // Beside the drawing rather than inside it, so a finger on the bar is the bar's
+            // alone: neither the drawing's drag nor the hold that explains it gets it.
+            if (showsTimeline) {
+                TimelineStrip(
+                    camera, progressOf = ::timelineProgress, onScrub = ::scrub, onEnd = { isScrubbing = false },
+                    onJump = ::jump,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = with(density) { safeBottom.toDp() }),
+                )
             }
             ReviewTopBar(exercise.localizedName, onClose,
                 trailing = onCalibrationDone?.let { done ->
@@ -280,8 +343,8 @@ fun ExerciseReviewScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         NudgeButton(Icons.Filled.KeyboardDoubleArrowLeft, L("%d ms earlier", 50)) { nudge(50.0) }
                         NudgeButton(Icons.AutoMirrored.Filled.KeyboardArrowLeft, L("%d ms earlier", 1)) { nudge(1.0) }
-                        Text(L("%d ms", Math.round(delayMs).toInt()), style = TextStyles.headline, color = Color.White,
-                            textAlign = TextAlign.Center,
+                        Text(L("%d ms", Math.round(delayMs).toInt()), style = TextStyles.headline.copy(fontFeatureSettings = "tnum"),
+                            color = Color.White, textAlign = TextAlign.Center,
                             modifier = Modifier.widthIn(min = 76.dp)
                                 .explain(L("How far your singing is being moved to line it up. The arrows shift it: the double ones in big steps, the single ones a millisecond at a time.")))
                         NudgeButton(Icons.AutoMirrored.Filled.KeyboardArrowRight, L("%d ms later", 1)) { nudge(-1.0) }
@@ -291,6 +354,42 @@ fun ExerciseReviewScreen(
             }
         }
     }
+}
+
+/** The strip along the timeline a drag jumps along, with its value for accessibility.
+ *  Reads the camera itself, so a move redraws this rather than the whole screen. */
+@Composable
+private fun TimelineStrip(camera: PanZoomCamera, progressOf: (PanZoomShot) -> Double, onScrub: (Float) -> Unit,
+                          onEnd: () -> Unit, onJump: (Double) -> Unit, modifier: Modifier) {
+    val label = L("Timeline")
+    val progress = progressOf(camera.shot)
+    val percent = (progress * 100).roundToInt()
+    Box(
+        modifier
+            .fillMaxWidth()
+            .height(PlaybackTimeline.touchHeight.dp)
+            .semantics {
+                contentDescription = label
+                stateDescription = "$percent%"
+                progressBarRangeInfo = ProgressBarRangeInfo(progress.toFloat(), 0f..1f)
+                setProgress { value -> onJump(value.toDouble()); true }
+            }
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    onScrub(down.position.x)
+                    down.consume()
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) break
+                        if (change.positionChanged()) onScrub(change.position.x)
+                        change.consume()
+                    }
+                    onEnd()
+                }
+            }
+    )
 }
 
 @Composable

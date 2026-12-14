@@ -1,5 +1,11 @@
 package net.youcansing.learn2sing.screens.settings
 
+import net.youcansing.learn2sing.screens.playback.PlaybackTimelineMark
+import net.youcansing.learn2sing.screens.playback.PlaybackTimeline
+import net.youcansing.learn2sing.visuals.hexStringWithAlpha
+import net.youcansing.learn2sing.visuals.colorFromHex
+import net.youcansing.learn2sing.ui.PercentSliderRow
+import net.youcansing.learn2sing.model.TextLimit
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
@@ -124,6 +130,9 @@ fun VisualsHubScreen() {
                     { it.label }, {
                         orientationRaw = it.raw
                         OrientationLock.applyCurrent()
+                        // Whoever picks a lock here knows where it is, so the first turn
+                        // into landscape has nothing left to ask them.
+                        net.youcansing.learn2sing.screens.OrientationNotice.markAnswered()
                     }, help = SettingsCatalog.help("visuals.orientation"))
             }
         }
@@ -179,7 +188,6 @@ fun PlaybackVisualsScreen() {
     var noteRoundness by doublePref(VisualKeys.noteRoundness, VisualDefaults.noteRoundness)
     var verticalZoom by doublePref(VisualKeys.verticalZoom, VisualDefaults.verticalZoom)
     var horizontalZoom by doublePref(VisualKeys.horizontalZoom, VisualDefaults.horizontalZoom)
-    var followVertical by boolPref(VisualKeys.followVertical, VisualDefaults.followVertical)
     var showLines by boolPref(VisualKeys.showLines, VisualDefaults.showLines)
     var background by stringPref(VisualKeys.background, VisualDefaults.background)
     var showKeyboard by boolPref(VisualKeys.showKeyboard, VisualDefaults.showKeyboard)
@@ -197,7 +205,8 @@ fun PlaybackVisualsScreen() {
     var hideUnusedDots by boolPref(VisualKeys.hideUnusedDots, VisualDefaults.hideUnusedDots)
     var showRepetitionCounter by boolPref(VisualKeys.showRepetitionCounter, VisualDefaults.showRepetitionCounter)
     var repetitionPosition by stringPref(VisualKeys.repetitionCounterPosition, VisualDefaults.repetitionCounterPosition)
-    var hideTabBar by boolPref(VisualKeys.hideTabBar, VisualDefaults.hideTabBar)
+    var showTimeline by boolPref(VisualKeys.showTimeline, VisualDefaults.showTimeline)
+    var timelineColor by stringPref(VisualKeys.timelineColor, VisualDefaults.timelineColor)
 
     var naming by remember { mutableStateOf(false) }
     var selectAfterSaving by remember { mutableStateOf<VisualTemplate?>(null) }
@@ -221,10 +230,10 @@ fun PlaybackVisualsScreen() {
     }
 
     // Every change here is written into the selected template, as on iOS.
-    LaunchedEffect(noteColor, playingNoteColor, noteRoundness, verticalZoom, horizontalZoom, followVertical, showLines,
+    LaunchedEffect(noteColor, playingNoteColor, noteRoundness, verticalZoom, horizontalZoom, showLines,
         background, showKeyboard, showPitches, autoPitchNameColor, pitchNameColor, textColor, textFont, singerSize,
         singerInnerColor, singerOuterColor, singerLineColor, playheadColor, playheadStyle, hideUnusedDots,
-        showRepetitionCounter, repetitionPosition, hideTabBar) {
+        showRepetitionCounter, repetitionPosition, showTimeline, timelineColor) {
         VisualTemplateStore.syncSelectedWithCurrent()
     }
 
@@ -259,17 +268,16 @@ fun PlaybackVisualsScreen() {
                         row("playback.noteColor") { ColorPickerRow(L("Note color"), noteColor, { noteColor = it }, help = SettingsCatalog.help("playback.noteColor")) }
                         row("playback.playingNoteColor") { ColorPickerRow(L("Playing note color"), playingNoteColor, { playingNoteColor = it }, help = SettingsCatalog.help("playback.playingNoteColor")) }
                         row("playback.noteRoundness") {
-                            SliderRow(noteRoundness.toFloat(), { noteRoundness = it.toDouble() }, 0f..1f, L("Note roundness"), help = SettingsCatalog.help("playback.noteRoundness"))
+                            PercentSliderRow(L("Note roundness"), noteRoundness, { noteRoundness = it }, 0.0..1.0, help = SettingsCatalog.help("playback.noteRoundness"))
                         }
                     }
                     section(L("Zoom & Position"), key = "section.playback.zoom") {
                         row("playback.verticalZoom") {
-                            SliderRow(verticalZoom.toFloat(), { verticalZoom = it.toDouble() }, 0.5f..3f, L("Vertical zoom"), help = SettingsCatalog.help("playback.verticalZoom"))
+                            PercentSliderRow(L("Vertical zoom"), verticalZoom, { verticalZoom = it }, 0.5..3.0, help = SettingsCatalog.help("playback.verticalZoom"))
                         }
                         row("playback.horizontalZoom") {
-                            SliderRow(horizontalZoom.toFloat(), { horizontalZoom = it.toDouble() }, 0.4f..3f, L("Horizontal zoom"), help = SettingsCatalog.help("playback.horizontalZoom"))
+                            PercentSliderRow(L("Horizontal zoom"), horizontalZoom, { horizontalZoom = it }, 0.4..3.0, help = SettingsCatalog.help("playback.horizontalZoom"))
                         }
-                        row("playback.followVertical") { ToggleRow(L("Follow notes vertically"), followVertical, { followVertical = it }, help = SettingsCatalog.help("playback.followVertical")) }
                     }
                     section(L("Background"), key = "section.playback.background") {
                         row("playback.showLines") { ToggleRow(L("Show horizontal lines"), showLines, { showLines = it }, help = SettingsCatalog.help("playback.showLines")) }
@@ -290,7 +298,7 @@ fun PlaybackVisualsScreen() {
                         }
                     }
                     section(L("Singing Indicator"), key = "section.playback.singer") {
-                        row("playback.singerSize") { SliderRow(singerSize.toFloat(), { singerSize = it.toDouble() }, 0.5f..3f, L("Size"), help = SettingsCatalog.help("playback.singerSize")) }
+                        row("playback.singerSize") { PercentSliderRow(L("Size"), singerSize, { singerSize = it }, 0.5..3.0, help = SettingsCatalog.help("playback.singerSize")) }
                         row("playback.singerInner") { ColorPickerRow(L("Inner color"), singerInnerColor, { singerInnerColor = it }, supportsOpacity = true, help = SettingsCatalog.help("playback.singerInner")) }
                         row("playback.singerOuter") { ColorPickerRow(L("Outer color"), singerOuterColor, { singerOuterColor = it }, supportsOpacity = true, help = SettingsCatalog.help("playback.singerOuter")) }
                         row("playback.singerLine") { ColorPickerRow(L("Line color"), singerLineColor, { singerLineColor = it }, supportsOpacity = true, help = SettingsCatalog.help("playback.singerLine")) }
@@ -312,7 +320,19 @@ fun PlaybackVisualsScreen() {
                         }
                     }
                     section(L("Screen"), key = "section.playback.screen") {
-                        row("playback.hideTabBar") { ToggleRow(L("Hide tab bar"), hideTabBar, { hideTabBar = it }, help = SettingsCatalog.help("playback.hideTabBar")) }
+                        row("playback.showTimeline") {
+                            // Switching it on gives the timeline the note colour of that moment,
+                            // so it starts out matching the notes. In the switch rather than on any
+                            // change to the setting, as a template brings its own colour with it.
+                            ToggleRow(L("Timeline"), showTimeline, { isOn ->
+                                if (isOn && !showTimeline) timelineColor = colorFromHex(noteColor).hexStringWithAlpha()
+                                showTimeline = isOn
+                            }, help = SettingsCatalog.help("playback.showTimeline"))
+                        }
+                        if (showTimeline) row("playback.timelineColor") {
+                            ColorPickerRow(L("Timeline color"), timelineColor, { timelineColor = it }, supportsOpacity = true,
+                                help = SettingsCatalog.help("playback.timelineColor"))
+                        }
                     }
                     section(L("Templates"), key = "section.playback.templates") {
                         VisualTemplateStore.templates.forEach { template ->
@@ -359,7 +379,7 @@ fun PlaybackVisualsScreen() {
 
     if (naming) {
         TextInputDialog(L("New Template"), L("Save the current visual settings as a template."), placeholder = L("Name"),
-            confirmLabel = L("Save"), onConfirm = { name ->
+            confirmLabel = L("Save"), limit = TextLimit.templateName, onConfirm = { name ->
                 val pending = selectAfterSaving
                 selectAfterSaving = null
                 if (name.isNotBlank()) {
@@ -387,9 +407,12 @@ private fun VisualsPreview(settings: VisualSettings, width: androidx.compose.ui.
     val widthPx = with(density) { width.toPx() }
     val fullHeight = widthPx
     val rowH = (fullHeight / (hiPitch - loPitch + 1) * settings.verticalZoom).toFloat()
-    val centerPitch = if (settings.followNotesVertically) demoCenter else (hiPitch + loPitch) / 2.0
+    val centerPitch = demoCenter
     fun y(pitch: Double) = (fullHeight / 2 - (pitch - centerPitch) * rowH).toFloat()
-    val (cropTop, cropBottom) = collapsingPreviewCrop(fullHeight, y(demoTextPitch + 1.5), y(60 - 1.5), scrollOffset, 44 * d)
+    // The row one below the lowest, with the timeline's room under that while it is on,
+    // so the collapsed preview doesn't draw it over the lowest notes.
+    val lowest = y(60 - 1.5) + if (settings.showTimeline) PlaybackTimeline.footprint * d else 0f
+    val (cropTop, cropBottom) = collapsingPreviewCrop(fullHeight, y(demoTextPitch + 1.5), lowest, scrollOffset, 44 * d)
     var frame by remember { mutableLongStateOf(0L) }
     val start = remember { System.nanoTime() }
     LaunchedEffect(Unit) { while (true) withFrameNanos { frame = it } }
@@ -425,8 +448,11 @@ private fun VisualsPreview(settings: VisualSettings, width: androidx.compose.ui.
                     if (i == 0) trail.moveTo(x, yy) else trail.lineTo(x, yy)
                 }
                 val current = min(4, (beat / 4).toInt() % 4 + 1)
+                // The timeline fills over the same four repetitions, so the two start over together.
+                val demoLength = demoRepeatSpan * 4
+                val timeline = if (settings.showTimeline) PlaybackTimelineMark((beat % demoLength) / demoLength) else null
                 drawPlaybackScene(layout, beat, demoNotes, demoTexts, trail, singer, settings, paints, d,
-                    current to 4, cropTop, cropBottom, 0f, demoRepeatLayout)
+                    current to 4, cropTop, cropBottom, 0f, demoRepeatLayout, timeline = timeline)
             }
         }
     }

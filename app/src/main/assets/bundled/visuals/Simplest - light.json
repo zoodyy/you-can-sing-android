@@ -1,13 +1,11 @@
 {
   "autoPitchNameColor" : false,
   "background" : "#FFFFFF",
-  "followVertical" : true,
-  "hideTabBar" : true,
   "hideUnusedDots" : true,
   "horizontalZoom" : 1.3082066476345062,
   "id" : "7C8FE5CA-4357-4229-96BF-943DBB39CCAE",
   "name" : "Simplest - light",
-  "noteColor" : "#E292FE",
+  "noteColor" : "#CD49FD",
   "noteRoundness" : 1,
   "pitchNameColor" : "#00000080",
   "playheadColor" : "#00000059",
@@ -18,11 +16,13 @@
   "showLines" : false,
   "showPitches" : true,
   "showRepetitionCounter" : true,
+  "showTimeline" : false,
   "singerInnerColor" : "#00FAE3FF",
   "singerLineColor" : "#52D6FCFF",
   "singerOuterColor" : "#00000000",
   "singerSize" : 0.8328267484903336,
   "textColor" : "#000000",
   "textFont" : "Rounded",
+  "timelineColor" : "#CD49FDFF",
   "verticalZoom" : 2.354103207588196
 }

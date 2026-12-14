@@ -29,7 +29,6 @@ data class VisualTemplate(
     val noteRoundness: Double = VisualDefaults.noteRoundness,
     val verticalZoom: Double = VisualDefaults.verticalZoom,
     val horizontalZoom: Double = VisualDefaults.horizontalZoom,
-    val followVertical: Boolean = VisualDefaults.followVertical,
     val showLines: Boolean = VisualDefaults.showLines,
     val background: String = VisualDefaults.background,
     val showKeyboard: Boolean = VisualDefaults.showKeyboard,
@@ -47,7 +46,8 @@ data class VisualTemplate(
     val hideUnusedDots: Boolean = VisualDefaults.hideUnusedDots,
     val showRepetitionCounter: Boolean = VisualDefaults.showRepetitionCounter,
     val repetitionCounterPosition: String = VisualDefaults.repetitionCounterPosition,
-    val hideTabBar: Boolean = VisualDefaults.hideTabBar,
+    val showTimeline: Boolean = VisualDefaults.showTimeline,
+    val timelineColor: String = VisualDefaults.timelineColor,
 ) {
     /** Writes this template's values into the store, which every screen reads them from. */
     fun apply() {
@@ -57,7 +57,6 @@ data class VisualTemplate(
         d.set(VisualKeys.noteRoundness, noteRoundness)
         d.set(VisualKeys.verticalZoom, verticalZoom)
         d.set(VisualKeys.horizontalZoom, horizontalZoom)
-        d.set(VisualKeys.followVertical, followVertical)
         d.set(VisualKeys.showLines, showLines)
         d.set(VisualKeys.background, background)
         d.set(VisualKeys.showKeyboard, showKeyboard)
@@ -75,7 +74,8 @@ data class VisualTemplate(
         d.set(VisualKeys.hideUnusedDots, hideUnusedDots)
         d.set(VisualKeys.showRepetitionCounter, showRepetitionCounter)
         d.set(VisualKeys.repetitionCounterPosition, repetitionCounterPosition)
-        d.set(VisualKeys.hideTabBar, hideTabBar)
+        d.set(VisualKeys.showTimeline, showTimeline)
+        d.set(VisualKeys.timelineColor, timelineColor)
     }
 
     /** This template's look as the scene renderer takes it. */
@@ -86,7 +86,6 @@ data class VisualTemplate(
             noteRoundness = noteRoundness,
             verticalZoom = verticalZoom,
             horizontalZoom = horizontalZoom,
-            followNotesVertically = followVertical,
             showHorizontalLines = showLines,
             backgroundColor = colorFromHex(background),
             showKeyboard = showKeyboard,
@@ -104,7 +103,8 @@ data class VisualTemplate(
             hideUnusedDots = hideUnusedDots,
             showRepetitionCounter = showRepetitionCounter,
             repetitionCounterPosition = RepetitionCounterPosition.from(repetitionCounterPosition),
-            hideTabBar = hideTabBar,
+            showTimeline = showTimeline,
+            timelineColor = colorFromHex(timelineColor),
         )
 
     /** Whether this template holds what is on screen right now. */
@@ -130,7 +130,6 @@ data class VisualTemplate(
                 noteRoundness = dbl(VisualKeys.noteRoundness, VisualDefaults.noteRoundness),
                 verticalZoom = dbl(VisualKeys.verticalZoom, VisualDefaults.verticalZoom),
                 horizontalZoom = dbl(VisualKeys.horizontalZoom, VisualDefaults.horizontalZoom),
-                followVertical = bool(VisualKeys.followVertical, VisualDefaults.followVertical),
                 showLines = bool(VisualKeys.showLines, VisualDefaults.showLines),
                 background = str(VisualKeys.background, VisualDefaults.background),
                 showKeyboard = bool(VisualKeys.showKeyboard, VisualDefaults.showKeyboard),
@@ -148,7 +147,8 @@ data class VisualTemplate(
                 hideUnusedDots = bool(VisualKeys.hideUnusedDots, VisualDefaults.hideUnusedDots),
                 showRepetitionCounter = bool(VisualKeys.showRepetitionCounter, VisualDefaults.showRepetitionCounter),
                 repetitionCounterPosition = str(VisualKeys.repetitionCounterPosition, VisualDefaults.repetitionCounterPosition),
-                hideTabBar = bool(VisualKeys.hideTabBar, VisualDefaults.hideTabBar),
+                showTimeline = bool(VisualKeys.showTimeline, VisualDefaults.showTimeline),
+                timelineColor = str(VisualKeys.timelineColor, VisualDefaults.timelineColor),
             )
         }
 
@@ -171,6 +171,15 @@ object VisualTemplateStore {
 
     private lateinit var context: Context
     private val listSerializer = ListSerializer(VisualTemplate.serializer())
+
+    /** Every look the app has shipped under its bundled ids before the current one: a copy
+     *  still holding one of them was never touched, and is brought up to date. */
+    private val supersededBundled: List<VisualTemplate> by lazy {
+        runCatching {
+            val text = context.assets.open("bundled/SupersededPlaybackTemplates.json").bufferedReader().use { it.readText() }
+            AppJson.decodeFromString(listSerializer, text)
+        }.getOrDefault(emptyList())
+    }
 
     var templates by mutableStateOf<List<VisualTemplate>>(emptyList())
         private set
@@ -309,14 +318,18 @@ object VisualTemplateStore {
             runCatching { AppJson.decodeFromJsonElement(listSerializer, it) }.getOrNull()
         }?.associateBy { it.id } ?: emptyMap()
         var changed = false
+        var onScreen: VisualTemplate? = null
         val list = templates.toMutableList()
         for (template in shipped) {
             val index = list.indexOfFirst { it.id == template.id }
             if (index < 0 || list[index] == template) continue
-            if (list[index] == asShipped[template.id]) {
+            val copy = list[index]
+            if (copy == asShipped[template.id] || supersededBundled.contains(copy)) {
                 list[index] = template
-            } else if (list[index].name != template.name) {
-                list[index] = list[index].copy(name = template.name)
+                // The look on screen came from this copy: it moves with it.
+                if ((selectedID == null || selectedID == template.id) && copy.matchesCurrent) onScreen = template
+            } else if (copy.name != template.name) {
+                list[index] = copy.copy(name = template.name)
             } else continue
             changed = true
         }
@@ -324,6 +337,7 @@ object VisualTemplateStore {
             templates = list
             persist()
         }
+        onScreen?.apply()
         val encoded = AppJson.encodeToJsonElement(listSerializer, shipped)
         if (encoded != Defaults.element(asShippedKey)) Defaults.setElement(asShippedKey, encoded)
     }
@@ -403,6 +417,18 @@ object VisualTemplateStore {
         persist()
         Defaults.setStringList(seededIDsKey, templates.map { it.id.upper }.sorted())
         applyStandard(AppTheme.currentIsDark)
+    }
+
+    /** Puts the templates and the look back the way a first launch leaves them. */
+    fun resetToFirstLaunch() {
+        deselect()
+        for (key in listOf(storageKey, seededIDsKey, legacySeededKey, asShippedKey) + VisualKeys.all) {
+            Defaults.remove(key)
+        }
+        templates = emptyList()
+        migrateLegacyBundledIDs()
+        seedBundledIfNeeded()
+        refreshBundledTemplates()
     }
 
     private fun persist() {

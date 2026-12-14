@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -37,9 +39,17 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.runtime.key
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import net.youcansing.learn2sing.audio.ScoreSoundPlayer
+import net.youcansing.learn2sing.progress.countsAsPractice
+import net.youcansing.learn2sing.screens.HeadphonesNotice
+import net.youcansing.learn2sing.screens.HeadphonesNoticeDialog
 import net.youcansing.learn2sing.audio.AudioRouteManager
 import net.youcansing.learn2sing.audio.ExercisePlayer
+import net.youcansing.learn2sing.audio.ExerciseSpeaker
 import net.youcansing.learn2sing.audio.PitchDetector
 import net.youcansing.learn2sing.community.CommunitySync
 import net.youcansing.learn2sing.community.PublicIdentifier
@@ -86,6 +96,8 @@ private class RunState {
     val claps = ArrayList<Double>()
     val follower = VerticalFollower()
     var lastDrawnBeat: Double? = null
+    /** How much of the run has been played, for the practice time (see `PracticeSession`). */
+    val runTime = net.youcansing.learn2sing.progress.RunTime()
 }
 
 private const val warmupClaps = 4
@@ -106,8 +118,12 @@ fun PlaybackScreen(
     scoreExitTitle: String = L("Exit"),
     onScoreExit: (() -> Unit)? = null,
     onScoreNext: (() -> Unit)? = null,
-    onScoreDownload: (() -> Unit)? = null,
+    onScoreDownload: ((String) -> Unit)? = null,
     communityID: UUID? = null,
+    /** Where the run was started from, kept with its score. */
+    source: net.youcansing.learn2sing.progress.RunSource? = null,
+    /** Called once a run has played through to the end. */
+    onRunFinished: (() -> Unit)? = null,
     onTrialExit: (() -> Unit)? = null,
     onBack: (() -> Unit)? = null,
 ) {
@@ -135,7 +151,8 @@ fun PlaybackScreen(
         } else {
             val pattern = if (mode == PlaybackMode.PitchDetectionTrial) ExerciseStore.bundledNotes(exercise.id) else ExerciseStore.notes(exercise.id)
             val labels = if (mode == PlaybackMode.PitchDetectionTrial) ExerciseStore.bundledTexts(exercise.id) else ExerciseStore.texts(exercise.id)
-            exercise.timeline(pattern, labels, VocalRange.from(vocalRangeRaw))
+            val ghosts = if (mode == PlaybackMode.PitchDetectionTrial) emptyList() else ExerciseStore.ghosts(exercise.id)
+            exercise.timeline(pattern, labels, ghosts, VocalRange.from(vocalRangeRaw))
         }
     }
     val notes = loaded.notes
@@ -143,7 +160,16 @@ fun PlaybackScreen(
     val repeatLayout = loaded.repeats
 
     var finalScore by remember { mutableStateOf<Int?>(null) }
-    var isPersonalRecord by remember { mutableStateOf(false) }
+    /** The good news the score brings, worked out before the run joins the history. */
+    var goodNews by remember { mutableStateOf<GoodNews?>(null) }
+    /** Set once the score screen has started revealing this run's score, so it reveals
+     *  it only the first time it comes up. Cleared by every run that finishes. */
+    var hasRevealedScore by remember { mutableStateOf(false) }
+    /** Counts the runs finished here, which gives each one's score screen its own identity. */
+    var finishedRuns by remember { mutableStateOf(0) }
+    /** What the score screen shows below its chart, once worked out; never saved. */
+    var runStatistics by remember { mutableStateOf<RunStatistics?>(null) }
+    var showsHeadphonesNotice by remember { mutableStateOf(false) }
     var isReviewing by remember { mutableStateOf(false) }
     var isCalibrating by remember { mutableStateOf(false) }
     var delayResultMs by remember { mutableStateOf<Double?>(null) }
@@ -161,7 +187,8 @@ fun PlaybackScreen(
         }
     }
 
-    val runDuration = ((notes.maxOfOrNull { it.beat + it.length } ?: 0.0) + leadIn + 1.0) * (60.0 / bpm)
+    // Exactly the span the player schedules, a ghost note left ringing included.
+    val runDuration = net.youcansing.learn2sing.model.scheduledRunDuration(notes, loaded.ghosts, bpm)
 
     fun teardownAudio() {
         player.stop()
@@ -169,7 +196,11 @@ fun PlaybackScreen(
         AudioRouteManager.deactivateSession()
     }
 
-    fun recogniseDelay(played: Int): Int {
+    /** Works the microphone delay out from the run that has just played and adopts it,
+     *  returning the score at the delay adopted. The delay joins the history of the
+     *  `devices` the run was heard and sung through, and the setting becomes what that
+     *  history settles on. */
+    fun recogniseDelay(played: Int, devices: String): Int {
         runDelayMs = null
         if (!AutoMicDelay.isEnabled) return played
         val lookAhead = detector.lookAheadMs
@@ -179,10 +210,15 @@ fun PlaybackScreen(
         val found = run.scorer.rescored(recording, notes, micDelayBeats(best, bpm), bpm)
         val delay = best - lookAhead
         val adopt = found >= played && (found > AutoMicDelay.minimumScore || !AutoMicDelay.isEstablished)
-        val saves = adopt && delay >= 0
-        if (saves) micDelayMs = delay
-        if (adopt && !saves) runDelayMs = delay
-        if ((if (saves) found else played) > AutoMicDelay.minimumScore) AutoMicDelay.markEstablished()
+        val records = adopt && delay >= 0
+        if (adopt) runDelayMs = delay
+        if (records) {
+            val settled = AutoMicDelay.record(delay, devices)
+            if (settled != micDelayMs) micDelayMs = settled
+        }
+        // Established is about the delays the setting is made of, so an early delay,
+        // which never joins them, is judged on what the setting scored.
+        if ((if (records) found else played) > AutoMicDelay.minimumScore) AutoMicDelay.markEstablished()
         return if (adopt) found else played
     }
 
@@ -214,15 +250,28 @@ fun PlaybackScreen(
                 isCalibrating = true
             }
             PlaybackMode.Normal -> {
+                // The devices the run was heard and sung through, read while the
+                // session is still the run's own.
+                val devices = AudioRouteManager.devicePairKey()
                 teardownAudio()
-                val score = recogniseDelay(run.scorer.score(notes, bpm))
+                val score = recogniseDelay(run.scorer.score(notes, bpm), devices)
                 ExerciseStore.markPlayed(exercise.id)
-                PracticeLog.record(runDuration)
+                onRunFinished?.invoke()
+                net.youcansing.learn2sing.progress.PracticeSession.runFinished(run.runTime, runDuration)
                 CategoryHint.recordFinishedExercise()
-                isPersonalRecord = ScoreHistory.isPersonalRecord(score, exercise.id)
-                ScoreHistory.record(score, exercise.id)
+                // Asked before saving: once this run is in the history, it ties with
+                // itself and nothing is ever a record.
+                goodNews = GoodNews.earned(score, ScoreHistory.entries(exercise.id).map { it.score })
+                ScoreHistory.record(score, exercise.id, source)
+                net.youcansing.learn2sing.screens.ReviewPrompt.runScored(score, goodNews == GoodNews.PersonalRecord)
                 asksForPitchDetection = score > 0 && PitchDetectionPrompt.isDue
-                CommunitySync.registerPlay(communityID ?: PublicIdentifier.exercise(exercise.id), score)
+                // A bundled exercise the singer has edited counts under an id of its own,
+                // so its scores stay out of the rating everyone else's copy shares.
+                CommunitySync.registerPlay(communityID ?: ExerciseStore.ratingID(exercise.id), score)
+                // Whatever an earlier run left is not this one's.
+                runStatistics = null
+                hasRevealedScore = false
+                finishedRuns += 1
                 finalScore = score
             }
             PlaybackMode.PitchDetectionTrial -> {
@@ -230,16 +279,65 @@ fun PlaybackScreen(
                 run.lastDrawnBeat = null
                 run.follower.reset()
                 player.schedule(notes, bpm, leadIn, preview = true, repeatLayout = repeatLayout,
-                    betweenReps = exercise.beatsBetweenReps) { runPlayedOut() }
+                    betweenReps = exercise.beatsBetweenReps, ghosts = loaded.ghosts) { runPlayedOut() }
             }
         }
     }
     val currentPlayedOut by rememberUpdatedState(::runPlayedOut)
 
+    /** The score screen's Play Again: drops the last run's line and starts a new one. */
+    fun playAgain() {
+        // Before the run sets the audio up for itself.
+        ScoreSoundPlayer.stop()
+        run.trail = PitchTrail()
+        run.indicator = SingerIndicator()
+        runStatistics = null
+        runGeneration += 1
+        finalScore = null
+    }
+
+    // Counts the run towards the practice time as it is played; the rating pop-up
+    // holds off until the singer has left the exercise.
+    DisposableEffect(runGeneration) {
+        if (mode == PlaybackMode.Normal) run.runTime.begin {
+            val beat = player.currentBeat(bpm, leadIn) ?: run.lastDrawnBeat ?: -leadIn
+            min(max(0.0, (beat + leadIn) * 60 / bpm), runDuration)
+        }
+        net.youcansing.learn2sing.progress.PracticeSession.runAppeared(run.runTime)
+        onDispose { net.youcansing.learn2sing.progress.PracticeSession.runDisappeared(run.runTime) }
+    }
+    // The run on screen as the question about an exercise left half way hears of it,
+    // when leaving now would be walking out of it: a normal run of a bundled exercise
+    // past its count-in and not played out yet. Read as the screen goes.
+    fun walkedOutRun(): net.youcansing.learn2sing.screens.CancelledRun? {
+        if (mode != PlaybackMode.Normal || finalScore != null || communityID != null || !ExerciseStore.isBundled(exercise.id)) return null
+        val beat = run.lastDrawnBeat ?: return null
+        if (beat < 0) return null
+        return net.youcansing.learn2sing.screens.CancelledRun(
+            exerciseID = exercise.id,
+            name = exercise.name,
+            shownName = exercise.localizedName,
+            isEdited = ExerciseStore.isBundledEdited(exercise.id),
+            stoppedAt = min((beat + leadIn) * 60 / bpm, runDuration),
+            length = runDuration,
+        )
+    }
+    // Run, score and review are all one screen to these: only leaving the exercise
+    // lets an owed rating pop-up or the question about a run walked out of go up.
+    DisposableEffect(Unit) {
+        net.youcansing.learn2sing.screens.ReviewPrompt.exerciseScreenAppeared()
+        net.youcansing.learn2sing.screens.CancellationFeedback.exerciseScreenAppeared()
+        onDispose {
+            net.youcansing.learn2sing.screens.ReviewPrompt.exerciseScreenDisappeared()
+            net.youcansing.learn2sing.screens.CancellationFeedback.exerciseScreenDisappeared(walkedOutRun())
+        }
+    }
+
     val showsRunCanvas = delayResultMs == null && (isCalibrating || finalScore == null || isReviewing)
     val visuals = remember(runGeneration) { VisualSettings.current }
-    DisposableEffect(visuals.hideTabBar && showsRunCanvas) {
-        val hide = visuals.hideTabBar && showsRunCanvas
+    // Hidden for as long as the exercise is drawn across the whole screen.
+    DisposableEffect(showsRunCanvas) {
+        val hide = showsRunCanvas
         if (hide) AppChrome.hideTabBar()
         onDispose { if (hide) AppChrome.showTabBar() }
     }
@@ -249,36 +347,59 @@ fun PlaybackScreen(
     when {
         result != null -> DelayResultScreen(result) { onDelayTestExit?.invoke() ?: dismiss() }
         isCalibrating -> ExerciseReviewScreen(exercise, notes, texts, run.trail.recording, bpm, repeatLayout,
-            detector.lookAheadMs, onCalibrationDone = { ms ->
+            detector.lookAheadMs, ghosts = loaded.ghosts, onCalibrationDone = { ms ->
                 val delay = Math.round(ms).toDouble()
                 micDelayMs = delay
                 delayResultMs = delay
             }, onClose = dismiss)
-        score != null && isReviewing -> ExerciseReviewScreen(exercise, notes, texts, run.trail.recording, bpm, repeatLayout,
-            detector.lookAheadMs, scoredDelayMs = runDelayMs) { isReviewing = false }
-        score != null -> {
+        score != null && isReviewing -> Box(countsAsPractice(finishedRuns)) {
+            ExerciseReviewScreen(exercise, notes, texts, run.trail.recording, bpm, repeatLayout,
+                detector.lookAheadMs, scoredDelayMs = runDelayMs, ghosts = loaded.ghosts,
+                repetitionCenters = loaded.centers) { isReviewing = false }
+        }
+        score != null -> key(finishedRuns) {
+            // Read as the screen comes up, for the question below to wait on.
+            val reveals = remember { !hasRevealedScore }
             ScoreScreen(
                 score = score,
                 history = remember(score) { ScoreHistory.entries(exercise.id) },
-                isPersonalRecord = isPersonalRecord,
+                news = goodNews,
+                statistics = runStatistics,
                 exitTitle = scoreExitTitle,
                 onDownload = onScoreDownload,
                 onNext = onScoreNext,
+                celebrates = !hasRevealedScore,
+                onRevealStarted = { hasRevealedScore = true },
                 onReview = { isReviewing = true },
                 onPlayAgain = {
-                    run.trail = PitchTrail()
-                    run.indicator = SingerIndicator()
-                    runGeneration += 1
-                    finalScore = null
+                    // Held back by the advice to sing with headphones the one time it
+                    // is due, as the intro screen's Start is.
+                    if (HeadphonesNotice.isDue) showsHeadphonesNotice = true else playAgain()
                 },
                 onExit = { onScoreExit?.invoke() ?: dismiss() },
+                modifier = countsAsPractice(finishedRuns),
             )
+            if (showsHeadphonesNotice) HeadphonesNoticeDialog {
+                showsHeadphonesNotice = false
+                playAgain()
+            }
+            // The pitch detection question, a moment after the score has been counted up
+            // and celebrated, and only while this screen is still up.
             LaunchedEffect(Unit) {
                 if (!asksForPitchDetection) return@LaunchedEffect
-                delay(800)
+                delay(((if (reveals) ScoreReveal.length(score) else 0.0) + 0.8).times(1000).toLong())
+                if (!asksForPitchDetection || showsHeadphonesNotice) return@LaunchedEffect
                 asksForPitchDetection = false
                 PitchDetectionPrompt.markShown()
                 showsPitchPrompt = true
+            }
+            // Worked out off the main thread once the screen is up, the way the run was
+            // scored: the line moved back by the same delay and look-ahead.
+            LaunchedEffect(Unit) {
+                if (mode != PlaybackMode.Normal || runStatistics != null) return@LaunchedEffect
+                val shift = micDelayBeats((runDelayMs ?: micDelayMs) + detector.lookAheadMs, bpm)
+                val samples = run.trail.recording.toList()
+                runStatistics = withContext(Dispatchers.Default) { RunStatistics.measure(samples, notes, bpm, shift) }
             }
         }
         else -> PlaybackRun(
@@ -289,6 +410,7 @@ fun PlaybackScreen(
             run = run,
             notes = notes,
             texts = texts,
+            ghosts = loaded.ghosts,
             repeatLayout = repeatLayout,
             centers = loaded.centers,
             maxExtent = loaded.maxExtent,
@@ -314,6 +436,7 @@ private fun PlaybackRun(
     run: RunState,
     notes: List<MIDINote>,
     texts: List<MIDIText>,
+    ghosts: List<MIDINote>,
     repeatLayout: RepeatLayout,
     centers: DoubleArray,
     maxExtent: Double,
@@ -327,10 +450,12 @@ private fun PlaybackRun(
     onPlayedOut: () -> Unit,
 ) {
     val playsExercise = mode != PlaybackMode.ClapDelayTest
+    val timelineSpan = remember(notes, ghosts) { PlaybackTimeline.span(notes, ghosts) }
     var isPaused by remember { mutableStateOf(false) }
     var pausedForNotice by remember { mutableStateOf(false) }
     var frame by remember { mutableLongStateOf(0L) }
-    val micDelayMs by doublePref(microphoneDelayKey, 0.0)
+    var micDelayMs by doublePref(microphoneDelayKey, 0.0)
+    var pausedForOrientation by remember { mutableStateOf(false) }
     val targetPercent by intPref(ScoreTargetWindow.storageKey, ScoreTargetWindow.defaultPercent)
     val density = LocalDensity.current
     val d = density.density
@@ -349,14 +474,36 @@ private fun PlaybackRun(
 
     fun resume() {
         AudioRouteManager.configureSession()
+        // The device the exercise is heard through, for the profile's statistics:
+        // noted again on a resume, after which the singer may be on other devices.
+        if (mode == PlaybackMode.Normal) ExerciseSpeaker.recordCurrent()
         player.resumeFromBackground()
         detector.start()
         isPaused = false
     }
 
     LaunchedEffect(Unit) {
+        // Never under the system's question about the microphone: every way in asks
+        // before opening this screen, so this only catches one that doesn't, and starts
+        // nothing until the question is answered.
+        if (net.youcansing.learn2sing.core.MicrophonePermission.needsAsking) {
+            kotlinx.coroutines.suspendCancellableCoroutine { waiting ->
+                net.youcansing.learn2sing.core.MicrophonePermission.askIfNeeded {
+                    if (waiting.isActive) waiting.resumeWith(Result.success(Unit))
+                }
+            }
+        }
         run.lastDrawnBeat = null
         AudioRouteManager.configureSession()
+        // While the delay is recognised, the setting is what the recent runs on these
+        // devices settled on, so a run on the speaker starts from the speaker's delay
+        // rather than from whatever the earphones last left.
+        if ((mode == PlaybackMode.Normal || mode == PlaybackMode.PitchDetectionTrial) && AutoMicDelay.isEnabled) {
+            AutoMicDelay.settledDelay(AudioRouteManager.devicePairKey())?.let { if (it != micDelayMs) micDelayMs = it }
+        }
+        // The device the exercise is heard through; the delay tests and Try It Out are
+        // measurements, not exercises.
+        if (mode == PlaybackMode.Normal) ExerciseSpeaker.recordCurrent()
         run.follower.reset()
         player.begin()
         if (playsExercise) {
@@ -370,7 +517,7 @@ private fun PlaybackRun(
         run.claps.clear()
         detector.detectClaps = mode == PlaybackMode.ClapDelayTest
         player.schedule(notes, bpm, leadIn, preview = playsExercise, repeatLayout = repeatLayout,
-            betweenReps = exercise.beatsBetweenReps) { onPlayedOut() }
+            betweenReps = exercise.beatsBetweenReps, ghosts = ghosts) { onPlayedOut() }
         if (mode == PlaybackMode.PitchDetectionTrial) detector.use(trialDetection)
         detector.start()
     }
@@ -406,6 +553,21 @@ private fun PlaybackRun(
         }
     }
 
+    // Held still while the question the first turn into landscape asks is up, as for
+    // the microphone notice: the clap test, with no pause to borrow, plays on.
+    val orientationQuestionUp = net.youcansing.learn2sing.screens.OrientationNotice.isPresented
+    LaunchedEffect(orientationQuestionUp) {
+        if (orientationQuestionUp) {
+            if (playsExercise && !isPaused) {
+                pause()
+                pausedForOrientation = true
+            }
+        } else if (pausedForOrientation) {
+            pausedForOrientation = false
+            if (isPaused) resume()
+        }
+    }
+
     MicrophoneNotice(
         isDenied = detector.isMicrophoneDenied,
         onShow = {
@@ -437,9 +599,9 @@ private fun PlaybackRun(
                 val playheadX = size.width / 3
                 var centerPitch = (hiPitch + loPitch) / 2.0
                 var centerY = size.height / 2
-                if (visuals.followNotesVertically && repeatLayout.count > 0 && centers.isNotEmpty()) {
+                if (repeatLayout.count > 0 && centers.isNotEmpty()) {
                     val idx = min(centers.size - 1, repeatLayout.index(beat))
-                    centerPitch = run.follower.step(centers[idx], 0.08)
+                    centerPitch = run.follower.step(centers[idx], VerticalFollower.playbackFactor)
                     centerY = (size.height + safeTop - safeBottom) / 2
                     val usableHalf = (size.height - safeTop - safeBottom) / 2
                     if (maxExtent > 0) rowH = min(rowH, (usableHalf / (maxExtent + 1)).toFloat())
@@ -456,12 +618,19 @@ private fun PlaybackRun(
                 val noteShift = micDelayBeats(micDelayMs + detector.lookAheadMs, bpm)
                 if (mode == PlaybackMode.Normal) run.scorer.update(beat, notes, singerPitch, tolerance, noteShift)
 
-                val totalReps = max(1, exercise.repeatCount)
+                val totalReps = max(1, repeatLayout.count)
                 val repetition = if (playsExercise && totalReps > 1 && repeatLayout.count > 0)
                     (min(totalReps - 1, repeatLayout.index(beat)) + 1) to totalReps else null
 
+                val timeline = if (visuals.showTimeline) PlaybackTimelineMark(PlaybackTimeline.progress(beat, timelineSpan)) else null
                 drawPlaybackScene(layout, beat, notes, texts, trail, singerPitch, visuals, paints, d,
-                    repetition, safeTop, safeBottom, playheadTop, repeatLayout)
+                    repetition, safeTop, safeBottom, playheadTop, repeatLayout, ghosts = ghosts, timeline = timeline)
+            }
+            if (visuals.showTimeline) {
+                Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                    .padding(bottom = with(density) { safeBottom.toDp() })
+                    .height(PlaybackTimeline.touchHeight.dp)
+                    .explain(L("Shows how far through the exercise you are. You can turn it off in Settings under Visuals.")))
             }
             ReviewTopBar(exercise.localizedName, onBack, trailing = if (playsExercise) ({
                 Box(

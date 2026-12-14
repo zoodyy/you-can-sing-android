@@ -1,5 +1,7 @@
 package net.youcansing.learn2sing.screens.settings
 
+import net.youcansing.learn2sing.model.limited
+import net.youcansing.learn2sing.model.TextLimit
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.padding
@@ -78,7 +80,7 @@ fun FeedbackScreen() {
         }
         section(L("Message") + " *") {
             row("feedback.message") {
-                TextFieldRow(message, { message = it }, L("What would you like to say?"), singleLine = false, minLines = 5,
+                TextFieldRow(message, { message = it.limited(TextLimit.feedbackMessage) }, L("What would you like to say?"), singleLine = false, minLines = 5,
                     help = SettingsCatalog.help("feedback.message"),
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences))
             }
@@ -92,7 +94,7 @@ fun FeedbackScreen() {
             }
         }) {
             row("feedback.email") {
-                TextFieldRow(email, { email = it }, L("name@example.com"), help = SettingsCatalog.help("feedback.email"),
+                TextFieldRow(email, { email = it.limited(TextLimit.email) }, L("name@example.com"), help = SettingsCatalog.help("feedback.email"),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false))
             }
         }

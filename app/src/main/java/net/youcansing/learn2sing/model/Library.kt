@@ -159,6 +159,8 @@ enum class ExerciseSort(val raw: String, val icon: String) {
     Own("own", "line.3.horizontal"),
     Difficulty("difficulty", "chart.bar"),
     EasiestForMe("easiestForMe", "chart.line.uptrend.xyaxis"),
+    /** Longest first, by the length an intro screen shows under the title. */
+    Longest("longest", "timer"),
     Newest("newest", "clock"),
     RecentlyUpdated("recentlyUpdated", "arrow.triangle.2.circlepath"),
     Alphabetical("alphabetical", "textformat.abc");
@@ -168,6 +170,7 @@ enum class ExerciseSort(val raw: String, val icon: String) {
             Own -> L("Own Sorting")
             Difficulty -> L("Difficulty")
             EasiestForMe -> L("Easiest for Me")
+            Longest -> L("Longest")
             Newest -> L("Newest First")
             RecentlyUpdated -> L("Recently Updated")
             Alphabetical -> L("Alphabetical")
@@ -177,12 +180,16 @@ enum class ExerciseSort(val raw: String, val icon: String) {
     val canIgnoreCategories: Boolean get() = this != Own
 
     /** `exercises` in this order, ties keeping the library's order. */
-    fun ordered(exercises: List<Exercise>, reversed: Boolean, hardness: Map<UUID, Double>): List<Exercise> {
+    /** `length` is the store's `shownLength`, asked only by "Longest", the one order that
+     *  needs every exercise's pattern read. */
+    fun ordered(exercises: List<Exercise>, reversed: Boolean, hardness: Map<UUID, Double>,
+                length: (Exercise) -> Int?): List<Exercise> {
         val flipped = reversed && isReversible
         return when (this) {
             Own -> exercises
             Difficulty -> arranged(exercises, exercises.map { hardness[it.id] }, smallestFirst = !flipped)
             EasiestForMe -> arranged(exercises, exercises.map { recentAverageScore(it.id) }, smallestFirst = flipped)
+            Longest -> arranged(exercises, exercises.map { length(it)?.toDouble() }, smallestFirst = flipped)
             Newest, RecentlyUpdated -> {
                 val dates = ExerciseDates.all()
                 val keys = exercises.map { exercise ->
@@ -292,8 +299,11 @@ object CategoryHint {
 object RecommendedExercises {
     const val minutesKey = "recommendedPracticeMinutes"
     const val defaultMinutes = 10
-    val minutesRange = 5..120
+    val minutesRange = 5..180
     const val minutesStep = 5
+    /** The lengths the queue's own time button may ask for, in minutes: down to a single
+     *  minute, up to the setting's longest. */
+    val queueMinutesRange = 1..minutesRange.last
 
     val minutes: Int get() = Defaults.int(minutesKey) ?: defaultMinutes
 
@@ -331,5 +341,77 @@ class SeededGenerator(seed: Long) {
     fun nextDouble(upper: Double): Double {
         val unit = (next() and ((1L shl 53) - 1)).toDouble() * (1.0 / (1L shl 53))
         return upper * unit
+    }
+}
+
+
+/** How hard the exercises the Home tab's "Recommended" category suggests may be: worked out
+ *  from the singer's level, or a range they set themselves. */
+sealed class RecommendationDifficulty {
+    data object Auto : RecommendationDifficulty()
+    data class Custom(val lowest: Int, val highest: Int) : RecommendationDifficulty()
+
+    /** The range of difficulties allowed, on the 0–100 scale. */
+    fun bounds(skill: Double): ClosedFloatingPointRange<Double> {
+        val top = scale.last.toDouble()
+        return when (this) {
+            is Auto -> {
+                // A level is always on the scale, so Auto's range always holds it.
+                val level = if (skill.isFinite()) skill.coerceIn(0.0, top) else 0.0
+                0.0..kotlin.math.min(level + autoHeadroom, top)
+            }
+            is Custom -> lowest.toDouble()..highest.toDouble()
+        }
+    }
+
+    /** What the draw is pitched at: the singer's level, unless the range leaves it outside. */
+    fun centre(skill: Double): Double {
+        val level = if (skill.isFinite()) skill else 0.0
+        val b = bounds(skill)
+        return level.coerceIn(b.start, b.endInclusive)
+    }
+
+    /** Whether an exercise of `hardness` may be suggested; one with no difficulty yet always may. */
+    fun allows(hardness: Double?, skill: Double): Boolean {
+        if (hardness == null) return true
+        return hardness in bounds(skill)
+    }
+
+    companion object {
+        const val autoKey = "recommendationDifficultyAuto"
+        const val defaultAuto = true
+        const val lowestKey = "recommendationDifficultyLowest"
+        const val highestKey = "recommendationDifficultyHighest"
+        const val pointsPerStar = 20.0
+        /** How far above the singer's level Auto reaches: a star and a half. */
+        const val autoHeadroom = 1.5 * pointsPerStar
+        const val step = 10
+        val scale = 0..100
+
+        val current: RecommendationDifficulty
+            get() = resolved(Defaults.bool(autoKey) ?: defaultAuto, Defaults.int(lowestKey), Defaults.int(highestKey))
+
+        fun resolved(auto: Boolean, lowest: Int?, highest: Int?): RecommendationDifficulty {
+            if (auto) return Auto
+            val (low, high) = sanitized((lowest ?: scale.first).toDouble(), (highest ?: scale.last).toDouble())
+            return Custom(low, high)
+        }
+
+        /** Both ends snapped to the step, on the scale, and at least a step apart. */
+        fun sanitized(lowest: Double, highest: Double): Pair<Int, Int> {
+            fun snapped(value: Double): Int {
+                if (!value.isFinite()) return scale.first
+                val steps = Math.rint(value / step)
+                return (steps.toInt() * step).coerceIn(scale.first, scale.last)
+            }
+            val low = kotlin.math.min(snapped(lowest), scale.last - step)
+            return low to kotlin.math.max(snapped(highest), low + step)
+        }
+
+        /** The range a custom setting starts from: Auto's own, snapped. */
+        fun startingCustom(skill: Double): Pair<Int, Int> {
+            val b = Auto.bounds(skill)
+            return sanitized(b.start, b.endInclusive)
+        }
     }
 }

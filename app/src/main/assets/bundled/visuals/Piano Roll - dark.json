@@ -1,8 +1,6 @@
 {
   "autoPitchNameColor" : true,
   "background" : "#0E0E14",
-  "followVertical" : false,
-  "hideTabBar" : false,
   "hideUnusedDots" : false,
   "horizontalZoom" : 1.1,
   "id" : "DEBEB055-DDA4-4BB1-B795-1705C138140F",
@@ -18,11 +16,13 @@
   "showLines" : true,
   "showPitches" : true,
   "showRepetitionCounter" : true,
+  "showTimeline" : true,
   "singerInnerColor" : "#FF9F1CFF",
   "singerLineColor" : "#FFBF69E6",
   "singerOuterColor" : "#FFFFFFFF",
   "singerSize" : 1,
   "textColor" : "#FFBF69",
   "textFont" : "System",
+  "timelineColor" : "#2EC4B6FF",
   "verticalZoom" : 1.5
 }

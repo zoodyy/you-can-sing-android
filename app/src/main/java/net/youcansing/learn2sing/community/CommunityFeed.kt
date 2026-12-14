@@ -12,6 +12,8 @@ import net.youcansing.learn2sing.core.Defaults
 import net.youcansing.learn2sing.i18n.L
 import net.youcansing.learn2sing.model.Exercise
 import net.youcansing.learn2sing.profile.BlockedUsers
+import net.youcansing.learn2sing.model.TextLimit
+import net.youcansing.learn2sing.model.limited
 import java.util.UUID
 
 /** The order the Community tab's list is shown in. The sorting is the server's: the pick
@@ -99,7 +101,9 @@ class CommunityFeed(val uploaderID: String?) {
                 val userID = record.customId1 ?: continue
                 val name = record.customName1 ?: continue
                 if (name.isEmpty() || name == userID) continue
-                names[userID] = name
+                // No longer than the profile screen lets a username be: it is drawn on
+                // every row the uploader has.
+                names[userID] = name.limited(TextLimit.username)
             }
             return names
         }
@@ -112,7 +116,9 @@ class CommunityFeed(val uploaderID: String?) {
                 "page" to page.toString(),
                 "pageSize" to pageSize.toString(),
             ))
-            val response = Server.get(url) ?: return PageResult.Failed
+            // Read no further than a page could legitimately weigh: any of the documents on
+            // it may have been posted by hand.
+            val response = Server.get(url, Server.maxPageBytes) ?: return PageResult.Failed
             if (response.status == 400) return PageResult.UnknownSortKey
             if (!response.isSuccess) {
                 Log.w("CommunityFeed", "fetch of $storageType page $page failed with status ${response.status}")

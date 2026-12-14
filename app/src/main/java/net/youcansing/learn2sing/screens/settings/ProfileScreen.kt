@@ -1,5 +1,7 @@
 package net.youcansing.learn2sing.screens.settings
 
+import net.youcansing.learn2sing.model.limited
+import net.youcansing.learn2sing.model.TextLimit
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -218,7 +220,7 @@ fun ProfileScreen() {
                 }
             }) {
                 row("profile.username") {
-                    TextFieldRow(typedUsername, { typedUsername = it }, L("Username"), help = SettingsCatalog.help("profile.username"),
+                    TextFieldRow(typedUsername, { typedUsername = it.limited(TextLimit.username) }, L("Enter a username"), help = SettingsCatalog.help("profile.username"),
                         keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(capitalization = KeyboardCapitalization.None,
                             autoCorrectEnabled = false, imeAction = androidx.compose.ui.text.input.ImeAction.Done),
                         keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { commitUsername() }),
@@ -228,7 +230,7 @@ fun ProfileScreen() {
             if (hasUsername) {
                 section(L("Profile Description")) {
                     row("profile.description") {
-                        TextFieldRow(typedDescription, { typedDescription = it }, L("Write something about yourself"), singleLine = false,
+                        TextFieldRow(typedDescription, { typedDescription = it.limited(TextLimit.profileDescription) }, L("Write something about yourself"), singleLine = false,
                             minLines = 3, help = SettingsCatalog.help("profile.description"),
                             modifier = Modifier.onFocusChanged { if (!it.isFocused) commitDescription() })
                     }

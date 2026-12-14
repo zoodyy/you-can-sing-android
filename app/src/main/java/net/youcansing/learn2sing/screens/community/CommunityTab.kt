@@ -152,13 +152,15 @@ private fun folded(text: String): String =
 
 private fun matches(text: String, query: String) = folded(text).contains(folded(query))
 
-/** A stable row id for an uploader in the search results (FNV-1a of their name). */
-private fun userRowID(username: String): UUID {
+/** A stable row id for an uploader in the search results (FNV-1a of their public id):
+ *  not from the username, which two uploaders can share, and two rows with one id would
+ *  confuse the list. */
+private fun userRowID(uploaderID: String): UUID {
     val bytes = ByteArray(16)
     var offset = 0
     for (seed in longArrayOf(-0x340d631b7bdddcdbL, -0x61c8864680b583ebL)) {
         var hash = seed
-        for (byte in "community.user:$username".toByteArray()) {
+        for (byte in "community.user:$uploaderID".toByteArray()) {
             hash = (hash xor (byte.toLong() and 0xFF)) * 0x100000001b3L
         }
         for (k in 0 until 8) bytes[offset + k] = (hash ushr (56 - 8 * k)).toByte()
@@ -204,8 +206,11 @@ private fun CommunityScreen() {
             uploaders[id] = exercise.uploaderName
         }
         if (uploaders.isNotEmpty()) {
-            val userRows = uploaders.entries.sortedWith(compareBy(java.text.Collator.getInstance()) { it.value }).map { (id, name) ->
-                val rowID = userRowID(name)
+            // By name, and by id where two share one, so those two don't trade places
+            // from one keystroke to the next.
+            val collator = java.text.Collator.getInstance()
+            val userRows = uploaders.entries.sortedWith(compareBy<Map.Entry<String, String>, String>(collator) { it.value }.thenBy { it.key }).map { (id, name) ->
+                val rowID = userRowID(id)
                 users[rowID] = id to name
                 ExerciseListRow(Exercise(id = rowID, name = name), emptyList())
             }
@@ -234,6 +239,11 @@ private fun CommunityScreen() {
 
     Screen(
         title = L("Community"),
+        titleContent = {
+            net.youcansing.learn2sing.ui.ReorderableTitle(L("Community"), false, net.youcansing.learn2sing.ui.TabTitleMenu(
+                L("Profile Settings"), net.youcansing.learn2sing.screens.settings.SettingsScreenID.Profile,
+                L("Opens a menu with your profile settings, where you choose the username, picture and description others see.")))
+        },
         actions = {
             CommunityFilterMenu(list)
             CommunitySortMenu()
@@ -254,8 +264,14 @@ private fun CommunityScreen() {
                     nav.push(ExerciseRoute.Play(id))
                 }
             },
-            onSelectUploader = { name ->
-                CommunitySync.uploaderID(name, list)?.let { nav.push(ExerciseRoute.User(it, name)) }
+            // Resolved by the exercise, exactly as the intro screen's "Created by" line
+            // is, rather than by the name on it: two uploaders can go by one name.
+            onSelectUploader = { exerciseID ->
+                val uploaderID = list.uploaderIDs[exerciseID] ?: CommunitySync.uploaderID(exerciseID)
+                if (uploaderID != null) {
+                    val name = list.exercises.firstOrNull { it.id == exerciseID }?.uploaderName ?: ""
+                    nav.push(ExerciseRoute.User(uploaderID, name))
+                }
             },
             onRefresh = { list.refresh() },
             onLoadMore = if (isSearching || isEmpty) null else ({ AppScope.launch { list.loadNextPage() } }),

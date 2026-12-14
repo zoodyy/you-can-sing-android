@@ -19,6 +19,10 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         CurrentActivity.activity = this
+        // A launch marked as a test (`--ez testAccount true`) reports its account as one.
+        if (intent?.getBooleanExtra("testAccount", false) == true) {
+            net.youcansing.learn2sing.profile.TestInstall.launchedAsTest = true
+        }
         MicrophonePermission.launcher = microphoneRequest
         OrientationLock.applyCurrent()
         setContent { AppShell() }

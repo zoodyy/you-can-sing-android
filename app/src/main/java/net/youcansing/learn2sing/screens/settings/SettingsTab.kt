@@ -77,6 +77,12 @@ import net.youcansing.learn2sing.home.NewForYouFeed
 import net.youcansing.learn2sing.i18n.AppLanguage
 import net.youcansing.learn2sing.i18n.L
 import net.youcansing.learn2sing.i18n.LanguageManager
+import net.youcansing.learn2sing.model.RecommendationDifficulty
+import net.youcansing.learn2sing.progress.SkillLevelStore
+import net.youcansing.learn2sing.ui.DifficultyStars
+import net.youcansing.learn2sing.ui.Stepper
+import net.youcansing.learn2sing.profile.ProfileSync
+import net.youcansing.learn2sing.core.Defaults
 import net.youcansing.learn2sing.model.AutoMicDelay
 import net.youcansing.learn2sing.model.Exercise
 import net.youcansing.learn2sing.model.ExerciseBundle
@@ -128,7 +134,6 @@ import java.util.UUID
 /** The screens the Settings tab pushes. */
 sealed interface SettingsRoute : Route {
     data class Screen(val id: SettingsScreenID) : SettingsRoute
-    data class CustomInstrument(val id: UUID) : SettingsRoute
     data object DelayIntro : SettingsRoute
     data object DelayPlayback : SettingsRoute
     data object DelayExercisePicker : SettingsRoute
@@ -200,7 +205,9 @@ fun SettingsDestination(route: Route) {
             SettingsScreenID.Voice -> VoiceSettingsScreen()
             SettingsScreenID.HomeTab -> HomeTabSettingsScreen(
                 openCategories = { nav.push(SettingsRoute.HomeCategories) },
-                openWhitelist = { nav.push(SettingsRoute.RecommendationWhitelist) })
+                openWhitelist = { nav.push(SettingsRoute.RecommendationWhitelist) },
+                openDifficultyRange = { SettingsTab.push(SettingsScreenID.DifficultyRange) })
+            SettingsScreenID.DifficultyRange -> DifficultyRangeScreen()
             SettingsScreenID.ExercisesTab -> ExercisesTabSettingsScreen()
             SettingsScreenID.Backup -> BackupSettingsScreen()
             SettingsScreenID.Reset -> ResetSettingsScreen()
@@ -211,10 +218,15 @@ fun SettingsDestination(route: Route) {
             SettingsScreenID.Language -> LanguageSettingsScreen()
             SettingsScreenID.Feedback -> FeedbackScreen()
         }
-        is SettingsRoute.CustomInstrument -> CustomInstrumentDetailScreen(route.id)
-        SettingsRoute.DelayIntro -> ExerciseIntroScreen(delayTestExercise, showsDifficulty = false) { nav.push(SettingsRoute.DelayPlayback) }
+        // No difficulty, no time counted as practice and no headphones advice: this is the
+        // delay test's stand-in, not an exercise, and a clap test doesn't detect pitch.
+        SettingsRoute.DelayIntro -> ExerciseIntroScreen(delayTestExercise, showsDifficulty = false,
+            recommendsHeadphones = false, countsAsPractice = false) { nav.push(SettingsRoute.DelayPlayback) }
         SettingsRoute.DelayPlayback -> PlaybackScreen(delayTestExercise, mode = PlaybackMode.ClapDelayTest)
-        SettingsRoute.DelayExercisePicker -> ExerciseMultiPickerScreen(null, { nav.push(SettingsRoute.DelayExercisePlayback(it)) }, L("Choose an Exercise"))
+        // The microphone is asked for over the list, before the run starts.
+        SettingsRoute.DelayExercisePicker -> ExerciseMultiPickerScreen(null, { id ->
+            net.youcansing.learn2sing.core.MicrophonePermission.askIfNeeded { nav.push(SettingsRoute.DelayExercisePlayback(id)) }
+        }, L("Choose an Exercise"))
         is SettingsRoute.DelayExercisePlayback -> ExerciseStore.exercise(route.id)?.let {
             PlaybackScreen(it, mode = PlaybackMode.SungDelayTest, onDelayTestExit = {
                 nav.popTo { r -> r == SettingsRoute.Screen(SettingsScreenID.Audio) }
@@ -275,7 +287,13 @@ fun RevealPendingSetting(screen: SettingsScreenID, listState: androidx.compose.f
         scope.launch {
             delay(400)
             keyIndex[key]?.let { index ->
-                listState.animateScrollToItem(index, -listState.layoutInfo.viewportSize.height / 3)
+                // A third of the way down what the list shows below its top padding,
+                // which on the Playback screen is the room its preview takes. Measured
+                // from the top of the list instead, the row there ends up behind the
+                // tab bar, so far down does the padding start it.
+                val info = listState.layoutInfo
+                val shown = info.viewportSize.height - info.beforeContentPadding
+                listState.animateScrollToItem(index, -shown / 3)
             }
             delay(400)
             FormFlash.flashing = key
@@ -303,8 +321,12 @@ fun net.youcansing.learn2sing.ui.FormScope.settingsSearchResults(query: String, 
     item(key = "results-top") { androidx.compose.foundation.layout.Spacer(Modifier.height(12.dp)) }
     results.forEachIndexed { index, entry ->
         item(key = "result-${entry.key}") {
+            val focus = androidx.compose.ui.platform.LocalFocusManager.current
             net.youcansing.learn2sing.ui.FormCell(isFirst = index == 0, isLast = index == results.lastIndex) {
                 FormRow(onClick = {
+                    // Out of the search, keyboard and all, as iOS's dismissSearch leaves
+                    // it, so the setting pointed out isn't left under the keyboard.
+                    focus.clearFocus()
                     clear()
                     SettingsTab.reveal(entry.key)
                 }, help = L("Takes you to the screen this setting is on and points it out. Nothing is changed from here.")) {
@@ -363,7 +385,7 @@ private fun RootSettingsScreen() {
             hubRow("exercisesTab", L("Exercises Tab"), Icons.Filled.LibraryMusic) { SettingsTab.push(SettingsScreenID.ExercisesTab) }
             hubRow("reset", L("Reset"), Icons.Filled.RestartAlt) { SettingsTab.push(SettingsScreenID.Reset) }
             hubRow("backup", L("Backup"), Icons.Filled.FolderOpen) { SettingsTab.push(SettingsScreenID.Backup) }
-            hubRow("language", L("Language"), Icons.Filled.Public) { SettingsTab.push(SettingsScreenID.Language) }
+            hubRow("language", SettingsCatalog.languageRowTitle, Icons.Filled.Public) { SettingsTab.push(SettingsScreenID.Language) }
             row("tutorial") { LabelRow(L("Tutorial"), icon = Icons.Filled.School, chevron = false, help = SettingsCatalog.help("tutorial")) { IntroTutorial.present() } }
             hubRow("feedback", L("Request a New Feature / Report a Bug"), Icons.Outlined.Feedback) { SettingsTab.push(SettingsScreenID.Feedback) }
         }
@@ -378,11 +400,17 @@ private fun AudioSettingsScreen() {
     var microphone by stringPref(AudioRouteManager.micKey, AudioRouteManager.builtInMic)
     var micDelayMs by doublePref(microphoneDelayKey, 0.0)
     var autoMicDelay by boolPref(AutoMicDelay.enabledKey, AutoMicDelay.defaultEnabled)
+    var scoreSounds by boolPref(net.youcansing.learn2sing.audio.ScoreSounds.enabledKey, net.youcansing.learn2sing.audio.ScoreSounds.defaultEnabled)
     LaunchedEffect(Unit) { AudioRouteManager.refreshOptions() }
     fun options(list: List<String>, selection: String) = if (selection in list) list else list + selection
     SettingsForm(SettingsScreenID.Audio) {
         section {
             hubRow("audio.instruments", L("Instruments"), Icons.Filled.Piano) { SettingsTab.push(SettingsScreenID.Instruments) }
+            // With the sound the notes are played in: the other thing the app itself plays.
+            row("audio.scoreSounds") {
+                ToggleRow(L("Score sounds"), scoreSounds, { scoreSounds = it; ProfileSync.scheduleUpload() },
+                    help = SettingsCatalog.help("audio.scoreSounds"))
+            }
         }
         section(L("Devices"), key = "section.audio.devices", headerHelp = SettingsCatalog.help("section.audio.devices").ifEmpty { null }) {
             row("audio.speaker") {
@@ -508,7 +536,9 @@ private fun VoiceSettingsScreen() {
             row("voice.pitchDetection.try") {
                 LabelRow(L("Try It Out"), icon = Icons.Filled.PlayCircleOutline, chevron = false, titleColor = palette.accent,
                     enabled = PitchDetectionTrial.exercise != null, help = PitchDetectionTrial.help) {
-                    SettingsTab.nav.push(SettingsRoute.PitchDetectionTrialRun)
+                    net.youcansing.learn2sing.core.MicrophonePermission.askIfNeeded {
+                        SettingsTab.nav.push(SettingsRoute.PitchDetectionTrialRun)
+                    }
                 }
             }
         }
@@ -559,7 +589,7 @@ private fun TargetWindowPreview(percent: Int) {
 // MARK: - Home & Exercises tabs
 
 @Composable
-fun HomeTabSettingsScreen(openCategories: () -> Unit, openWhitelist: () -> Unit) {
+fun HomeTabSettingsScreen(openCategories: () -> Unit, openWhitelist: () -> Unit, openDifficultyRange: () -> Unit) {
     var practiceMinutes by intPref(RecommendedExercises.minutesKey, RecommendedExercises.defaultMinutes)
     var asList by boolPref(RecommendedExercises.asListKey, RecommendedExercises.defaultAsList)
     var limitScales by boolPref(RecommendedExercises.limitScalesKey, RecommendedExercises.defaultLimitScales)
@@ -598,6 +628,18 @@ fun HomeTabSettingsScreen(openCategories: () -> Unit, openWhitelist: () -> Unit)
             row("homeTab.whitelist") {
                 LabelRow(L("Whitelisted exercises"), value = "${ExerciseStore.recommendationWhitelist.size}",
                     help = SettingsCatalog.help("homeTab.whitelist"), onClick = openWhitelist)
+            }
+            row("homeTab.difficultyRange") {
+                // "Auto", or the singer's own range in stars, followed by a star.
+                val summary = (RecommendationDifficulty.current as? RecommendationDifficulty.Custom)?.let { custom ->
+                    val format = java.text.NumberFormat.getNumberInstance(LanguageManager.language.locale).apply { maximumFractionDigits = 1 }
+                    "${format.format(custom.lowest / RecommendationDifficulty.pointsPerStar)}–${format.format(custom.highest / RecommendationDifficulty.pointsPerStar)} ★"
+                }
+                Defaults.version(RecommendationDifficulty.autoKey).intValue
+                Defaults.version(RecommendationDifficulty.lowestKey).intValue
+                Defaults.version(RecommendationDifficulty.highestKey).intValue
+                LabelRow(L("Difficulty range"), value = summary ?: L("Auto"), help = SettingsCatalog.help("homeTab.difficultyRange"),
+                    onClick = openDifficultyRange)
             }
             row("homeTab.limitScales") {
                 ToggleRow(L("Limit scales to 1/3"), limitScales, { limitScales = it }, help = SettingsCatalog.help("homeTab.limitScales"))
@@ -656,14 +698,95 @@ private fun ExercisesTabSettingsScreen() {
 
 @Composable
 private fun LanguageSettingsScreen() {
-    val current = LanguageManager.language
+    val choice = LanguageManager.choice
+    val device = LanguageManager.deviceLanguage
     SettingsForm(SettingsScreenID.Language) {
         section(L("App Language"), key = "section.language.app",
-            footer = L("Applies to the app's own screens and the exercises it came with. Your own exercise names and notes are left as you wrote them. This setting is kept on this device only, so reinstalling the app returns it to English.")) {
+            footer = L("Applies to the app's own screens and the exercises it came with. Your own exercise names and notes are left as you wrote them. This setting is kept on this device only, so reinstalling the app returns it to “Automatic”.")) {
+            // Automatic, named with the language it stands for, checked on its own and
+            // never alongside the row of the language it currently comes out as.
+            row("language.automatic") {
+                val title = SettingsCatalog.automaticLanguageTitle(device)
+                val english = SettingsCatalog.automaticLanguageEnglishTitle(device)
+                CheckRow(title, choice == net.youcansing.learn2sing.i18n.LanguageChoice.Automatic,
+                    { LanguageManager.choose(net.youcansing.learn2sing.i18n.LanguageChoice.Automatic) },
+                    help = SettingsCatalog.help("language.automatic"),
+                    subtitle = if (english != title) english else null)
+            }
             AppLanguage.entries.forEach { language ->
                 row(SettingsCatalog.languageKey(language)) {
-                    CheckRow(language.nativeName, language == current, { LanguageManager.select(language) },
+                    CheckRow(language.nativeName, choice == net.youcansing.learn2sing.i18n.LanguageChoice.Specific(language),
+                        { LanguageManager.choose(net.youcansing.learn2sing.i18n.LanguageChoice.Specific(language)) },
                         subtitle = if (language.englishName != language.nativeName) language.englishName else null)
+                }
+            }
+        }
+    }
+}
+
+
+/**
+ * Settings ▸ Home Tab ▸ Difficulty Range: how hard what "Recommended" suggests may be.
+ * "Auto" works the range out from the singer's level and shows it; off, each end is set
+ * in half stars.
+ */
+@Composable
+fun DifficultyRangeScreen() {
+    var isAuto by boolPref(RecommendationDifficulty.autoKey, RecommendationDifficulty.defaultAuto)
+    Defaults.version(RecommendationDifficulty.lowestKey).intValue
+    Defaults.version(RecommendationDifficulty.highestKey).intValue
+    val storedLowest = Defaults.int(RecommendationDifficulty.lowestKey)
+    val storedHighest = Defaults.int(RecommendationDifficulty.highestKey)
+    val skill = SkillLevelStore.level
+    val step = RecommendationDifficulty.step
+    val scale = RecommendationDifficulty.scale
+    val (customLowest, customHighest) = RecommendationDifficulty.sanitized(
+        (storedLowest ?: scale.first).toDouble(), (storedHighest ?: scale.last).toDouble())
+    val bounds = RecommendationDifficulty.resolved(isAuto, storedLowest, storedHighest).bounds(skill)
+
+    @Composable
+    fun stars(title: String, value: Double) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(title, style = TextStyles.body, color = palette.label)
+            DifficultyStars(value / 100)
+        }
+    }
+
+    SettingsForm(SettingsScreenID.DifficultyRange) {
+        section {
+            row("difficultyRange.skillLevel") {
+                FormRow(help = SettingsCatalog.help("difficultyRange.skillLevel")) { stars(L("Your skill level"), skill) }
+            }
+        }
+        section {
+            row("difficultyRange.auto") {
+                ToggleRow(L("Auto"), isAuto, { auto ->
+                    // Switched off for the first time, it starts from the range Auto had.
+                    if (!auto && (storedLowest == null || storedHighest == null)) {
+                        val (low, high) = RecommendationDifficulty.startingCustom(skill)
+                        Defaults.set(RecommendationDifficulty.lowestKey, low)
+                        Defaults.set(RecommendationDifficulty.highestKey, high)
+                    }
+                    isAuto = auto
+                    ProfileSync.scheduleUpload()
+                }, help = SettingsCatalog.help("difficultyRange.auto"))
+            }
+            row("difficultyRange.lowest") {
+                FormRow(help = SettingsCatalog.help("difficultyRange.lowest")) {
+                    Box(Modifier.weight(1f)) { stars(L("Lowest difficulty"), bounds.start) }
+                    if (!isAuto) Stepper(
+                        onDecrement = { Defaults.set(RecommendationDifficulty.lowestKey, maxOf(scale.first, customLowest - step)); ProfileSync.scheduleUpload() },
+                        onIncrement = { Defaults.set(RecommendationDifficulty.lowestKey, minOf(customHighest - step, customLowest + step)); ProfileSync.scheduleUpload() },
+                        canDecrement = customLowest > scale.first, canIncrement = customLowest + step < customHighest)
+                }
+            }
+            row("difficultyRange.highest") {
+                FormRow(help = SettingsCatalog.help("difficultyRange.highest")) {
+                    Box(Modifier.weight(1f)) { stars(L("Highest difficulty"), bounds.endInclusive) }
+                    if (!isAuto) Stepper(
+                        onDecrement = { Defaults.set(RecommendationDifficulty.highestKey, maxOf(customLowest + step, customHighest - step)); ProfileSync.scheduleUpload() },
+                        onIncrement = { Defaults.set(RecommendationDifficulty.highestKey, minOf(scale.last, customHighest + step)); ProfileSync.scheduleUpload() },
+                        canDecrement = customHighest - step > customLowest, canIncrement = customHighest < scale.last)
                 }
             }
         }

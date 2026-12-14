@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -25,12 +26,24 @@ import net.youcansing.learn2sing.model.MIDIText
 import net.youcansing.learn2sing.model.RecommendedExercises
 import net.youcansing.learn2sing.model.Routine
 import net.youcansing.learn2sing.model.SeededGenerator
+import net.youcansing.learn2sing.community.PublicIdentifier
+import net.youcansing.learn2sing.model.ExerciseLimits
+import net.youcansing.learn2sing.model.RecommendationDifficulty
+import net.youcansing.learn2sing.model.TextLimit
+import net.youcansing.learn2sing.model.capped
 import net.youcansing.learn2sing.model.clearsMinimumPublicDuration
 import net.youcansing.learn2sing.model.contentDuration
 import net.youcansing.learn2sing.model.decodeNotes
 import net.youcansing.learn2sing.model.decodeTexts
+import net.youcansing.learn2sing.model.fitsTimeline
 import net.youcansing.learn2sing.model.isSamePublicName
+import net.youcansing.learn2sing.model.limited
+import net.youcansing.learn2sing.model.mostRepeats
 import net.youcansing.learn2sing.model.runDuration
+import net.youcansing.learn2sing.model.scheduledRunDuration
+import net.youcansing.learn2sing.model.timeline
+import net.youcansing.learn2sing.model.withinLimits
+import net.youcansing.learn2sing.progress.PracticeLog
 import net.youcansing.learn2sing.progress.ScoreHistory
 import net.youcansing.learn2sing.progress.SkillLevel
 import java.nio.ByteBuffer
@@ -88,6 +101,8 @@ object ExerciseStore {
     private const val whitelistOverridesKey = "recommendationWhitelistOverrides"
     private const val bundledImportedKey = "didImportBundledExercises"
     private const val offeredBundledKey = "offeredBundledExerciseIDs"
+    /** The size of the superseded-bundled file the library was last checked against. */
+    private const val supersededCheckedKey = "supersededBundledCheckedBytes"
     private const val playHistorySeededKey = "didSeedPlayHistory"
     const val playHistoryLength = 250
     private const val recentPlayHalfLife = 40.0
@@ -101,6 +116,7 @@ object ExerciseStore {
 
     private val patternCache = ConcurrentHashMap<String, List<MIDINote>>()
     private val textCache = ConcurrentHashMap<String, List<MIDIText>>()
+    private val ghostCache = ConcurrentHashMap<String, List<MIDINote>>()
 
     // MARK: - Bundled exercises
 
@@ -109,20 +125,34 @@ object ExerciseStore {
     var bundledExerciseIDs: Set<UUID> = emptySet()
         private set
 
+    /** Earlier versions of bundled exercises, each file a bundle as it shipped before an
+     *  update: a library still holding one of them untouched is brought up to date. */
+    private var supersededBundles: List<ExerciseBundle> = emptyList()
+    private var supersededBundlesSize = 0
+
     fun init(context: Context) {
         bundledBundle = runCatching {
             val text = context.assets.open("bundled/BundledExercises.json").bufferedReader().use { it.readText() }
             AppJson.decodeFromString(ExerciseBundle.serializer(), text)
         }.getOrNull()
         bundledExerciseIDs = bundledBundle?.exercises?.map { it.id }?.toSet() ?: emptySet()
+        runCatching {
+            val bytes = context.assets.open("bundled/SupersededBundledExercises.json").use { it.readBytes() }
+            supersededBundlesSize = bytes.size
+            supersededBundles = AppJson.decodeFromString(ListSerializer(ExerciseBundle.serializer()), bytes.toString(Charsets.UTF_8))
+        }
         Defaults.addGlobalListener { key ->
-            if (key.startsWith("midi_") || key.startsWith("miditext_")) {
+            if (key.startsWith("midi_") || key.startsWith("miditext_") || key.startsWith("midighost_")) {
                 patternCache.remove(key)
                 textCache.remove(key)
+                ghostCache.remove(key)
                 patternRevision += 1
             }
         }
+        startFromStorage()
+    }
 
+    private fun startFromStorage() {
         autoWhitelistOrigins = RecommendedExercises.storedAutoWhitelist
         load()
         loadCategories()
@@ -133,8 +163,10 @@ object ExerciseStore {
         loadWhitelistOverrides()
         importBundledIfNeeded()
         importNewBundledIfNeeded()
+        updateSupersededBundledIfNeeded()
         adoptNoCategory()
         enforceBundledPrivacy()
+        holdRunsWithinLimits()
         seedPlayHistoryIfNeeded()
         refreshRecommendationWhitelist()
     }
@@ -178,7 +210,23 @@ object ExerciseStore {
         if (new.isEmpty()) return
         val inLibrary = exercises.map { it.id }.toSet()
         val missing = new.filter { it.id !in inLibrary }
-        if (missing.isNotEmpty()) importBundle(ExerciseBundle(missing, null, bundle.midi, bundle.texts))
+        if (missing.isNotEmpty()) {
+            // A category that arrives with an update goes in before "No Category", in the
+            // order the bundle lists it, rather than at the very end of the user's list.
+            var placedCategory = false
+            val list = categories.toMutableList()
+            for (category in bundle.categories ?: emptyList()) {
+                if (category in list || missing.none { it.category == category }) continue
+                val at = list.indexOf(noCategoryName).let { if (it < 0) list.size else it }
+                list.add(at, category)
+                placedCategory = true
+            }
+            if (placedCategory) {
+                categories = list
+                saveCategories()
+            }
+            importBundle(ExerciseBundle(missing, null, bundle.midi, bundle.texts, bundle.ghosts))
+        }
         recordOfferedBundled(new.map { it.id }.toSet())
     }
 
@@ -206,6 +254,39 @@ object ExerciseStore {
         "7A76BACA-20D0-4665-B8B8-CA9721C0CF1B",
     ).mapNotNull { parseUUID(it) }.toSet()
 
+    /** Brings every bundled exercise the user still has exactly as an earlier version
+     *  shipped it up to how it ships now. One the user changed in any way is left alone. */
+    private fun updateSupersededBundled(): Boolean {
+        var updated = false
+        val list = exercises.toMutableList()
+        for (old in supersededBundles) {
+            for (shipped in old.exercises) {
+                val id = shipped.id
+                val current = bundledOriginal(id) ?: continue
+                val index = list.indexOfFirst { it.id == id }
+                if (index < 0) continue
+                val placed = list[index].copy(category = shipped.category)
+                if (placed != shipped ||
+                    !sameNotes(notes(id), old.notes(id) ?: emptyList()) ||
+                    !sameNotes(ghosts(id), old.ghostNotes(id) ?: emptyList()) ||
+                    !sameTexts(texts(id), old.labels(id) ?: emptyList())) continue
+                list[index] = current.copy(category = list[index].category)
+                setNotes(bundledNotes(id), id)
+                setTexts(bundledTexts(id), id)
+                setGhosts(bundledGhosts(id), id)
+                updated = true
+            }
+        }
+        if (updated) exercises = list
+        return updated
+    }
+
+    private fun updateSupersededBundledIfNeeded() {
+        if (Defaults.int(supersededCheckedKey) == supersededBundlesSize) return
+        if (updateSupersededBundled()) save()
+        Defaults.set(supersededCheckedKey, supersededBundlesSize)
+    }
+
     // MARK: - Persistence
 
     private fun load() {
@@ -219,9 +300,34 @@ object ExerciseStore {
         changed()
     }
 
+    /** Cuts the repetitions of any exercise whose whole run would lay out more than
+     *  `ExerciseLimits.timelineItems` notes, ghost notes and labels. */
+    fun holdRunsWithinLimits() {
+        val alwaysFits = mostRepeats(ExerciseLimits.notesPerRepetition + ExerciseLimits.ghostsPerRepetition +
+            ExerciseLimits.labelsPerRepetition)
+        var changed = false
+        val list = exercises.toMutableList()
+        for (i in list.indices) {
+            if (list[i].repeatCount <= alwaysFits) continue
+            val id = list[i].id
+            val items = notes(id).size + ghosts(id).size + texts(id).size
+            if (list[i].fitsTimeline(items)) continue
+            list[i] = list[i].copy(repeatCount = mostRepeats(items)).withinLimits()
+            changed = true
+        }
+        if (changed) {
+            exercises = list
+            save()
+        }
+    }
+
     private fun loadCategories() {
         categories = Defaults.stringList(categoriesKey) ?: emptyList()
     }
+
+    /** Puts the category list back in its stored state, e.g. after another part of the app
+     *  rewrote it. */
+    fun reloadCategories() = loadCategories()
 
     private fun saveCategories() {
         Defaults.setStringList(categoriesKey, categories)
@@ -251,7 +357,8 @@ object ExerciseStore {
         saveCategories()
     }
 
-    fun renameCategory(name: String, newName: String): Boolean {
+    fun renameCategory(name: String, newNameRaw: String): Boolean {
+        val newName = newNameRaw.limited(TextLimit.categoryName)
         if (name == noCategoryName || newName.isEmpty() || newName == name || newName in categories) return false
         val idx = categories.indexOf(name)
         if (idx < 0) return false
@@ -335,20 +442,23 @@ object ExerciseStore {
     /** The exercises "Recommended" suggests, easiest first, adding up to at least
      *  `minutes` of practice (see the iOS notes on how the draw is weighted). */
     fun recommendedExercises(minutes: Int, skill: Double, hardness: Map<UUID, Double>,
-                             limitScales: Boolean): List<Exercise> {
+                             difficulty: RecommendationDifficulty, limitScales: Boolean): List<Exercise> {
         val target = minutes * 60.0
         if (target <= 0) return emptyList()
-        val pool = exercises.filter { it.id in recommendationWhitelist }
+        val pool = exercises.filter { it.id in recommendationWhitelist && difficulty.allows(hardness[it.id], skill) }
         if (pool.isEmpty()) return emptyList()
+        // What everything below is pitched at: the singer's level, unless their own
+        // difficulty range leaves it outside.
+        val centre = difficulty.centre(skill)
 
         val pressure = recentPlayPressure()
         val leastSung = pool.minOfOrNull { pressure[it.id] ?: 0.0 } ?: 0.0
         val weights = DoubleArray(pool.size) { i ->
             val exercise = pool[i]
             val recency = exp(-recentPlayCost * ((pressure[exercise.id] ?: 0.0) - leastSung))
-            max(recency * difficultyWeight(hardness[exercise.id], skill), 1e-9)
+            max(recency * difficultyWeight(hardness[exercise.id], centre), 1e-9)
         }
-        val generator = SeededGenerator(recommendationSeed(pool, minutes, skill))
+        val generator = SeededGenerator(recommendationSeed(pool, minutes, centre))
         val batch = ArrayList<Exercise>()
         var length = 0.0
         var drawn = 0
@@ -382,13 +492,37 @@ object ExerciseStore {
             length += runDuration(next)
         }
         return batch.withIndex().sortedWith { l, r ->
-            val left = hardness[l.value.id] ?: skill
-            val right = hardness[r.value.id] ?: skill
+            val left = hardness[l.value.id] ?: centre
+            val right = hardness[r.value.id] ?: centre
             if (left == right) l.index.compareTo(r.index) else left.compareTo(right)
         }.map { it.value }
     }
 
     fun runDuration(exercise: Exercise): Double = exercise.runDuration(notes(exercise.id))
+
+    /** What a finished run of `exercise` adds to the practice calendar, in whole seconds:
+     *  the run as playback schedules it, ghost notes ringing past the last sung note
+     *  included. */
+    fun practiceSeconds(exercise: Exercise): Int {
+        val timeline = exercise.timeline(notes(exercise.id), ghosts = ghosts(exercise.id))
+        return PracticeLog.filedSeconds(scheduledRunDuration(timeline.notes, timeline.ghosts, exercise.bpm))
+    }
+
+    private data class ShownLength(val exercise: Exercise, val notes: Any?, val ghosts: Any?, val seconds: Int?)
+    private val shownLengths = HashMap<UUID, ShownLength>()
+
+    /** The length the intro screen and the lists show for `exercise`, in whole seconds, or
+     *  null for an exercise with no notes. Remembered against the stored pattern. */
+    fun shownLength(exercise: Exercise): Int? {
+        val storedNotes = Defaults.element(midiKey(exercise.id))
+        val storedGhosts = Defaults.element(midiGhostKey(exercise.id))
+        shownLengths[exercise.id]?.let { known ->
+            if (known.exercise == exercise && known.notes === storedNotes && known.ghosts === storedGhosts) return known.seconds
+        }
+        val seconds = if (notes(exercise.id).isEmpty()) null else practiceSeconds(exercise)
+        shownLengths[exercise.id] = ShownLength(exercise, storedNotes, storedGhosts, seconds)
+        return seconds
+    }
 
     private fun recentPlayPressure(): Map<UUID, Double> {
         val pressure = HashMap<UUID, Double>()
@@ -425,7 +559,7 @@ object ExerciseStore {
     private fun loadRoutines() {
         val element = Defaults.element(routinesKey) ?: return
         routines = runCatching { AppJson.decodeFromJsonElement(ListSerializer(Routine.serializer()), element) }
-            .getOrDefault(emptyList())
+            .getOrDefault(emptyList()).map { it.withinLimits() }
     }
 
     private fun saveRoutines() {
@@ -433,7 +567,8 @@ object ExerciseStore {
         changed()
     }
 
-    fun addRoutine(name: String): Routine? {
+    fun addRoutine(nameRaw: String): Routine? {
+        val name = nameRaw.limited(TextLimit.routineName)
         if (name.isEmpty()) return null
         val routine = Routine(name = name)
         routines = routines + routine
@@ -451,7 +586,8 @@ object ExerciseStore {
         saveRoutines()
     }
 
-    fun renameRoutine(id: UUID, newName: String) {
+    fun renameRoutine(id: UUID, newNameRaw: String) {
+        val newName = newNameRaw.limited(TextLimit.routineName)
         if (newName.isEmpty()) return
         val idx = routines.indexOfFirst { it.id == id }
         if (idx < 0 || routines[idx].name == newName) return
@@ -459,7 +595,8 @@ object ExerciseStore {
         saveRoutines()
     }
 
-    fun setRoutineDetails(id: UUID, newDetails: String) {
+    fun setRoutineDetails(id: UUID, newDetailsRaw: String) {
+        val newDetails = newDetailsRaw.limited(TextLimit.routineDetails)
         val idx = routines.indexOfFirst { it.id == id }
         if (idx < 0 || routines[idx].details == newDetails) return
         routines = routines.toMutableList().also { it[idx] = it[idx].copy(details = newDetails) }
@@ -509,7 +646,7 @@ object ExerciseStore {
 
     fun mergeRoutines(restored: List<Routine>) {
         val known = routines.map { it.id }.toSet()
-        val missing = restored.filter { it.id !in known }
+        val missing = restored.filter { it.id !in known }.map { it.withinLimits() }
         if (missing.isEmpty()) return
         routines = routines + missing
         saveRoutines()
@@ -546,8 +683,60 @@ object ExerciseStore {
 
     // MARK: - Recommendation whitelist
 
-    private fun isAutomaticallyWhitelisted(exercise: Exercise): Boolean =
-        ExerciseOrigin.of(exercise, isBundled(exercise.id)) in autoWhitelistOrigins
+    private fun isAutomaticallyWhitelisted(exercise: Exercise, offWhitelist: Set<UUID> = bundledOffWhitelist): Boolean {
+        val bundled = isBundled(exercise.id)
+        if (ExerciseOrigin.of(exercise, bundled) !in autoWhitelistOrigins) return false
+        return !bundled || exercise.id !in offWhitelist
+    }
+
+    /** The bundled exercises "Recommended" leaves out unless the user ticks them: the
+     *  harmonies and the trills, and the scales the YouCanSing account has unchecked. */
+    val bundledOffWhitelist: Set<UUID> get() = bundledOffWhitelistBatches.flatten().toSet()
+
+    /** How many batches `bundledOffWhitelist` is made of, which the profile backup stores
+     *  with the whitelist so a restore can tell the user's picks from older defaults. */
+    val bundledOffWhitelistVersion: Int get() = bundledOffWhitelistBatches.size
+
+    /** `bundledOffWhitelist` as it stood at `version`. */
+    fun bundledOffWhitelist(asOf: Int): Set<UUID> = bundledOffWhitelistBatches.take(max(0, asOf)).flatten().toSet()
+
+    private val bundledOffWhitelistBatches: List<List<UUID>> by lazy {
+        listOf(
+            // 1 (2026-10-06): the harmonies and the trills.
+            (bundledBundle?.exercises ?: emptyList()).filter { it.category == "Harmonies" }.map { it.id } +
+                listOf(
+                    "7A76BACA-20D0-4665-B8B8-CA9721C0CF1B", // Brrrr (lip trill)
+                    "C7AFD618-085D-477B-9920-52F0A419F8F5", // Tongue Trill
+                    "A0CE38A2-8063-421F-AE07-47359C8B67D9", // Octave Lip Trill
+                ).mapNotNull { parseUUID(it) },
+            // 2 (2026-11-29): the scales the YouCanSing account has unchecked.
+            listOf(
+                "EA854D8A-155E-4E43-9F0C-F21B3EF8D9CF", "338EF0D1-5024-4B92-9A63-436334C02E2A",
+                "3FF73872-E9AE-41DA-B07F-9B951FAE5B94", "093767F5-1B33-4CFC-8B1B-17E2E82AB2C5",
+                "B235F77E-73A2-48BD-84EA-7C6FA7F8F5D7", "DD124C85-281E-490D-9B97-53A40CCC74DA",
+                "047F9413-DC44-4019-9A24-EC0449207203", "4DA5E46B-CF64-4898-B26E-C413CAEBC6CC",
+                "B4B5568E-D956-4DA7-8C67-60878F594648", "08C7E5E1-FDE3-4276-B692-74EECBCDCA0F",
+                "75A4F107-131C-484B-B556-97040B63678F", "A1AD07D9-E47D-4D06-B2F9-99D9107A5654",
+                "E8C42F10-9054-411B-9218-30E694C0EFD2", "BC7D4B70-D51A-46D0-A30D-472044D6E4F9",
+                "6A9D4A38-813D-4BDC-B691-3FACBF111C02", "D027C4F5-D0AF-4480-B8E0-FEC47D810D51",
+                "49D4C556-037F-427C-ABF8-466CC43C7C3C", "E3960E51-3CC7-47CC-A1DB-6D65CBA6A7A7",
+                "301428A7-796C-46C8-8825-0A3195D31EE0", "0D326D00-F31A-4690-BCD6-BAA9F9D1073F",
+                "2D6EE0BB-3AD5-4822-8C09-C048A3101F1B", "FCE5D009-06F1-47CE-8BB7-550BEAD19AEE",
+                "F02B4D4E-43C1-41A6-84D6-64724CAB9DD4", "422FA9F8-C5DC-451C-BFC8-4BC43F9DB6B8",
+                "D90A8E75-C650-457A-B954-CE49620D8A64", "7C660F40-59DE-4A37-93E9-4222398ACD60",
+                "2C91D688-A6A5-44CC-B458-C855A82E6B70", "0A233AE4-ED2F-42A3-83E4-50CD354B7B00",
+                "8E1AAC7C-1B08-4A95-B29D-92B763C91B3E",
+            ).mapNotNull { parseUUID(it) },
+            // 3 (2026-12-02): the scales the YouCanSing account has unchecked since.
+            listOf(
+                "091E31E7-3732-4402-9849-39C3EC4800BF", "CC57E406-B8BF-4310-91A9-A917705E6BC5",
+                "04056033-03D7-403A-B71A-83BC2404BA5E", "24B0B214-793F-453E-BB96-50828C272112",
+                "D23FF25E-89A3-44D2-BCF2-63F2A0AC5FD7", "64A09EDF-8A81-42EC-BE91-D451B27946A4",
+                "11C059D4-5003-409A-895F-4B76CBDF72DB", "F478B1A0-CD33-49E4-9B39-858FD9BCFC5D",
+                "D644B5CF-4B5F-4F37-8F04-62F5E90F6BF8",
+            ).mapNotNull { parseUUID(it) },
+        )
+    }
 
     private fun refreshRecommendationWhitelist() {
         val updated = exercises.filter { whitelistOverrides[it.id] ?: isAutomaticallyWhitelisted(it) }.map { it.id }.toSet()
@@ -585,11 +774,18 @@ object ExerciseStore {
         changed()
     }
 
-    fun restoreRecommendationWhitelist(restored: Set<UUID>) {
+    /** Rebuilds the overrides from a restored whitelist. `defaultsVersion` is the
+     *  `bundledOffWhitelistVersion` the whitelist was saved under: a pick of the user's own
+     *  is one the defaults of then disagree with, kept only while it disagrees with today's
+     *  as well. */
+    fun restoreRecommendationWhitelist(restored: Set<UUID>, defaultsVersion: Int) {
+        val offThen = bundledOffWhitelist(defaultsVersion)
         val overrides = HashMap<UUID, Boolean>()
         for (exercise in exercises) {
             val whitelisted = exercise.id in restored
-            if (whitelisted != isAutomaticallyWhitelisted(exercise)) overrides[exercise.id] = whitelisted
+            val automaticThen = isAutomaticallyWhitelisted(exercise, offThen)
+            val automaticNow = isAutomaticallyWhitelisted(exercise)
+            if (whitelisted != automaticThen && whitelisted != automaticNow) overrides[exercise.id] = whitelisted
         }
         if (overrides == whitelistOverrides) return
         whitelistOverrides = overrides
@@ -616,25 +812,28 @@ object ExerciseStore {
     fun exercise(id: UUID): Exercise? = exercises.firstOrNull { it.id == id }
 
     fun add(name: String): Exercise {
-        val exercise = Exercise(name = name, category = noCategoryName)
+        val exercise = Exercise(name = name.limited(TextLimit.exerciseName), category = noCategoryName)
         exercises = exercises + exercise
         ExerciseDates.markAdded(listOf(exercise.id))
         save()
         return exercise
     }
 
-    /** Copies a community exercise into the library under a fresh id. */
-    fun downloadCopy(source: Exercise): Exercise {
+    /** Copies a community exercise into the library under a fresh id, in `category` (which
+     *  is created if it doesn't exist yet). */
+    fun downloadCopy(source: Exercise, category: String = noCategoryName): Exercise {
+        addCategory(category)
         val copy = source.copy(
             id = UUID.randomUUID(),
             visibility = ExerciseVisibility.Private,
             downloadedFrom = source.uploaderName,
             uploaderName = "",
-            category = noCategoryName,
+            category = category,
         )
         exercises = exercises + copy
         setNotes(notes(source.id), copy.id)
         setTexts(texts(source.id), copy.id)
+        setGhosts(ghosts(source.id), copy.id)
         ExerciseDates.markAdded(listOf(copy.id))
         save()
         return copy
@@ -642,7 +841,8 @@ object ExerciseStore {
 
     fun discardIfUntouched(created: Exercise) {
         val current = exercise(created.id) ?: return
-        if (current != created || notes(created.id).isNotEmpty() || texts(created.id).isNotEmpty()) return
+        if (current != created || notes(created.id).isNotEmpty() || texts(created.id).isNotEmpty() ||
+            ghosts(created.id).isNotEmpty()) return
         delete(created.id)
     }
 
@@ -650,6 +850,7 @@ object ExerciseStore {
         exercises = exercises.filter { it.id != id }
         Defaults.remove(midiKey(id))
         Defaults.remove(midiTextKey(id))
+        Defaults.remove(midiGhostKey(id))
         ScoreHistory.delete(id)
         ExerciseDates.remove(id)
         if (id in recentlyPlayed) {
@@ -675,12 +876,56 @@ object ExerciseStore {
         save()
     }
 
-    /** Writes an edited exercise back by id; only a real change stamps it as edited. */
-    fun update(newValue: Exercise) {
+    /** Writes an edited exercise back by id; only a real change stamps it as edited.
+     *  Whatever a screen writes is held to the limits here. */
+    fun update(newValueRaw: Exercise) {
+        val newValue = newValueRaw.withinLimits()
         val idx = exercises.indexOfFirst { it.id == newValue.id }
         if (idx < 0) return
         if (exercises[idx] != newValue) ExerciseDates.markEdited(newValue.id)
         exercises = exercises.toMutableList().also { it[idx] = newValue }
+        save()
+    }
+
+    /** What each exercise edited through `stage` was before the first of those edits. */
+    private val stagedOriginals = HashMap<UUID, Exercise>()
+    private var stagedPublish: kotlinx.coroutines.Job? = null
+
+    /**
+     * Takes an edit from the exercise settings screen without saving the library or
+     * telling the rest of the app straight away: a keystroke in the name field shouldn't
+     * write out every exercise. The edit shows at once on the screen that made it; it is
+     * saved and stamped a second after the last one, or by `publishStagedEdits`, whichever
+     * comes first. Held to the limits like a write through `update`.
+     */
+    fun stage(exerciseRaw: Exercise) {
+        val held = exerciseRaw.withinLimits()
+        val idx = exercises.indexOfFirst { it.id == held.id }
+        if (idx < 0 || exercises[idx] == held) return
+        if (held.id !in stagedOriginals) stagedOriginals[held.id] = exercises[idx]
+        exercises = exercises.toMutableList().also { it[idx] = held }
+        stagedPublish?.cancel()
+        stagedPublish = net.youcansing.learn2sing.core.AppScope.launch {
+            kotlinx.coroutines.delay(1000)
+            stagedPublish = null
+            publishStagedEdits()
+        }
+    }
+
+    /** Saves the edits `stage` held back, and stamps each exercise they changed as
+     *  edited — not one that is back to how it was, nor one deleted since. Called when the
+     *  settings screen goes away or the MIDI editor covers it, before its "Undo My
+     *  Changes", and as the app leaves the foreground. */
+    fun publishStagedEdits() {
+        stagedPublish?.cancel()
+        stagedPublish = null
+        if (stagedOriginals.isEmpty()) return
+        val originals = HashMap(stagedOriginals)
+        stagedOriginals.clear()
+        for ((id, original) in originals) {
+            val current = exercise(id) ?: continue
+            if (current != original) ExerciseDates.markEdited(id)
+        }
         save()
     }
 
@@ -698,19 +943,74 @@ object ExerciseStore {
     fun bundledOriginal(id: UUID): Exercise? = bundledBundle?.exercises?.firstOrNull { it.id == id }
     fun bundledNotes(id: UUID): List<MIDINote> = bundledBundle?.notes(id) ?: emptyList()
     fun bundledTexts(id: UUID): List<MIDIText> = bundledBundle?.labels(id) ?: emptyList()
+    fun bundledGhosts(id: UUID): List<MIDINote> = bundledBundle?.ghostNotes(id) ?: emptyList()
 
+    /** Whether the user has changed a bundled exercise from how it ships — edited its
+     *  settings, notes, ghost notes or text labels, or deleted it outright. */
     fun isBundledChanged(id: UUID): Boolean {
         val original = bundledOriginal(id) ?: return false
         val current = exercise(id) ?: return true
-        return current != original || !sameNotes(notes(id), bundledNotes(id)) || !sameTexts(texts(id), bundledTexts(id))
+        return current != original || !hasShippedPattern(id)
     }
 
-    private fun sameNotes(a: List<MIDINote>, b: List<MIDINote>) = a.size == b.size && a.zip(b).all { (x, y) ->
-        x.id == y.id && x.pitch == y.pitch && x.beat == y.beat && x.length == y.length
+    // MARK: - Rating
+
+    private val ratingIDs = HashMap<UUID, Pair<Boolean, UUID>>()
+
+    /** The public id an exercise's finished runs are posted under, and so the one its
+     *  difficulty is read back from. A bundled exercise the user has edited is rated
+     *  under an id of this install's own, so its runs stay out of the rating everyone
+     *  else's copy shares; put back the way it ships, it goes back to the shared id. */
+    fun ratingID(id: UUID): UUID {
+        val edited = isBundledEdited(id)
+        ratingIDs[id]?.let { (wasEdited, known) -> if (wasEdited == edited) return known }
+        val derived = if (edited) PublicIdentifier.editedBundledExercise(id) else PublicIdentifier.exercise(id)
+        ratingIDs[id] = edited to derived
+        return derived
     }
 
-    private fun sameTexts(a: List<MIDIText>, b: List<MIDIText>) = a.size == b.size && a.zip(b).all { (x, y) ->
-        x.id == y.id && x.text == y.text && x.pitch == y.pitch && x.beat == y.beat
+    /** Whether the user has edited a bundled exercise: anything on its settings screen or
+     *  in the MIDI editor. The category doesn't count, and neither does deleting it. */
+    fun isBundledEdited(id: UUID): Boolean {
+        val original = bundledOriginal(id) ?: return false
+        val current = exercise(id) ?: return false
+        return current.copy(category = original.category) != original || !hasShippedPattern(id)
+    }
+
+    val editedBundledIDs: List<UUID>
+        get() = (bundledBundle?.exercises?.map { it.id } ?: emptyList()).filter { isBundledEdited(it) }
+
+    private val shippedPatterns = HashMap<UUID, Pair<List<Any?>, Boolean>>()
+
+    /** Whether a bundled exercise's notes, ghost notes and text labels are the ones it
+     *  ships with — compared on what they are, not on their ids or order, since the
+     *  profile backup leaves the ids out. Remembered against the stored values. */
+    private fun hasShippedPattern(id: UUID): Boolean {
+        val stored = listOf(Defaults.element(midiKey(id)), Defaults.element(midiTextKey(id)), Defaults.element(midiGhostKey(id)))
+        shippedPatterns[id]?.let { (known, shipped) ->
+            if (known.size == stored.size && known.indices.all { known[it] === stored[it] }) return shipped
+        }
+        val shipped = sameNotes(notes(id), bundledNotes(id)) &&
+            sameNotes(ghosts(id), bundledGhosts(id)) &&
+            sameTexts(texts(id), bundledTexts(id))
+        shippedPatterns[id] = stored to shipped
+        return shipped
+    }
+
+    /** Whether two lists of notes play the same, whatever ids they carry and in whatever order. */
+    private fun sameNotes(a: List<MIDINote>, b: List<MIDINote>): Boolean {
+        if (a.size != b.size) return false
+        fun content(notes: List<MIDINote>) = notes.map { Triple(it.beat, it.pitch, it.length) }
+            .sortedWith(compareBy<Triple<Double, Int, Double>> { it.first }.thenBy { it.second }.thenBy { it.third })
+        return content(a) == content(b)
+    }
+
+    /** The same for text labels: the same words in the same places. */
+    private fun sameTexts(a: List<MIDIText>, b: List<MIDIText>): Boolean {
+        if (a.size != b.size) return false
+        fun content(texts: List<MIDIText>) = texts.map { Triple(it.beat, it.pitch, it.text) }
+            .sortedWith(compareBy<Triple<Double, Int, String>> { it.first }.thenBy { it.second }.thenBy { it.third })
+        return content(a) == content(b)
     }
 
     val changedBundledIDs: List<UUID>
@@ -729,8 +1029,35 @@ object ExerciseStore {
         }
         setNotes(bundledNotes(id), id)
         setTexts(bundledTexts(id), id)
+        setGhosts(bundledGhosts(id), id)
         addCategory(original.category)
         save()
+    }
+
+    /** Puts the library back the way a first launch leaves it: every exercise, pattern,
+     *  category, list and score gone, and the bundled exercises imported afresh. */
+    fun resetToFirstLaunch() {
+        for (exercise in exercises) {
+            Defaults.remove(midiKey(exercise.id))
+            Defaults.remove(midiTextKey(exercise.id))
+            Defaults.remove(midiGhostKey(exercise.id))
+        }
+        for (key in listOf(storeKey, categoriesKey, recentlyPlayedKey, playHistoryKey, routinesKey,
+            favouritesKey, whitelistOverridesKey, bundledImportedKey, offeredBundledKey,
+            supersededCheckedKey, playHistorySeededKey, ExerciseDates.storageKey,
+            RecommendedExercises.autoWhitelistKey)) {
+            Defaults.remove(key)
+        }
+        ScoreHistory.deleteAll()
+        exercises = emptyList()
+        categories = emptyList()
+        recentlyPlayed = emptyList()
+        playHistory = emptyList()
+        routines = emptyList()
+        favourites = emptyList()
+        whitelistOverrides = emptyMap()
+        startFromStorage()
+        changed()
     }
 
     fun revertAllBundled() = (bundledBundle?.exercises?.map { it.id } ?: emptyList()).forEach { revertBundled(it) }
@@ -759,11 +1086,14 @@ object ExerciseStore {
 
     fun midiKey(id: UUID) = "midi_${id.upper}"
     fun midiTextKey(id: UUID) = "miditext_${id.upper}"
+    /** Ghost notes are kept apart from the notes rather than flagged among them, so a
+     *  version of the app that has never heard of them plays the melody alone. */
+    fun midiGhostKey(id: UUID) = "midighost_${id.upper}"
 
     fun notes(id: UUID): List<MIDINote> {
         val key = midiKey(id)
         patternCache[key]?.let { return it }
-        val decoded = decodeNotes(Defaults.element(key))
+        val decoded = decodeNotes(Defaults.element(key)).capped(ExerciseLimits.notesPerRepetition)
         patternCache[key] = decoded
         return decoded
     }
@@ -771,8 +1101,18 @@ object ExerciseStore {
     fun texts(id: UUID): List<MIDIText> {
         val key = midiTextKey(id)
         textCache[key]?.let { return it }
-        val decoded = decodeTexts(Defaults.element(key))
+        val decoded = decodeTexts(Defaults.element(key)).capped(ExerciseLimits.labelsPerRepetition)
         textCache[key] = decoded
+        return decoded
+    }
+
+    /** The notes drawn with the MIDI editor's ghost tool: played along with the pattern, in
+     *  place of it wherever they sound, but never sung or scored. */
+    fun ghosts(id: UUID): List<MIDINote> {
+        val key = midiGhostKey(id)
+        ghostCache[key]?.let { return it }
+        val decoded = decodeNotes(Defaults.element(key)).capped(ExerciseLimits.ghostsPerRepetition)
+        ghostCache[key] = decoded
         return decoded
     }
 
@@ -784,9 +1124,16 @@ object ExerciseStore {
         Defaults.setElement(midiTextKey(id), JsonArray(texts.map { it.toJson() }))
     }
 
-    fun restorePattern(notes: List<MIDINote>, texts: List<MIDIText>, id: UUID) {
+    fun setGhosts(ghosts: List<MIDINote>, id: UUID) {
+        Defaults.setElement(midiGhostKey(id), JsonArray(ghosts.map { it.toJson() }))
+    }
+
+    /** Puts a pattern back the way it was, notes, ghost notes and the labels over them
+     *  together. */
+    fun restorePattern(notes: List<MIDINote>, texts: List<MIDIText>, ghosts: List<MIDINote>, id: UUID) {
         setNotes(notes, id)
         setTexts(texts, id)
+        setGhosts(ghosts, id)
     }
 
     // MARK: - Export / Import
@@ -812,12 +1159,15 @@ object ExerciseStore {
         val (library, cats) = orderedLibrary(ids)
         val midi = LinkedHashMap<String, List<MIDINote>>()
         val texts = LinkedHashMap<String, List<MIDIText>>()
+        val ghosts = LinkedHashMap<String, List<MIDINote>>()
         for (exercise in library) {
             midi[exercise.id.upper] = notes(exercise.id)
             val t = texts(exercise.id)
             if (t.isNotEmpty()) texts[exercise.id.upper] = t
+            val g = ghosts(exercise.id)
+            if (g.isNotEmpty()) ghosts[exercise.id.upper] = g
         }
-        return ExerciseBundle(library, cats, midi, texts.ifEmpty { null })
+        return ExerciseBundle(library, cats, midi, texts.ifEmpty { null }, ghosts.ifEmpty { null })
     }
 
     fun exportData(ids: Set<UUID>? = null): String =
@@ -870,29 +1220,38 @@ object ExerciseStore {
             val exercise = if (incoming.category.isEmpty()) incoming.copy(category = noCategoryName) else incoming
             val pattern = bundle.notes(exercise.id)
             val labels = bundle.labels(exercise.id)
+            val ghostNotes = bundle.ghostNotes(exercise.id)
             if (recordsDates) {
                 val existing = list.firstOrNull { it.id == exercise.id }
                 if (existing != null) {
-                    if (isChanged(existing, exercise, pattern, labels)) ExerciseDates.markEdited(exercise.id)
+                    if (isChanged(existing, exercise, pattern, labels, ghostNotes)) ExerciseDates.markEdited(exercise.id)
                 } else added += exercise.id
             }
             list.removeAll { it.id == exercise.id }
             list += exercise
             if (pattern != null) setNotes(pattern, exercise.id)
             if (labels != null) setTexts(labels, exercise.id)
+            if (ghostNotes != null) setGhosts(ghostNotes, exercise.id)
         }
         exercises = list
         ExerciseDates.markAdded(added)
         for (category in bundle.categories ?: bundle.exercises.map { it.category }) addCategory(category)
+        // A profile or backup written before an update can still carry a bundled exercise
+        // the way it shipped then.
+        updateSupersededBundled()
         save()
         enforceBundledPrivacy()
+        // And either can carry an exercise from before the limits, or a file written by hand.
+        holdRunsWithinLimits()
     }
 
-    private fun isChanged(existing: Exercise, imported: Exercise, pattern: List<MIDINote>?, labels: List<MIDIText>?): Boolean {
+    private fun isChanged(existing: Exercise, imported: Exercise, pattern: List<MIDINote>?, labels: List<MIDIText>?,
+                          ghostNotes: List<MIDINote>?): Boolean {
         val placed = existing.copy(category = imported.category)
         return placed != imported ||
-            (pattern?.let { !sameNotes(it, notes(existing.id)) } ?: false) ||
-            (labels?.let { !sameTexts(it, texts(existing.id)) } ?: false)
+            (pattern?.let { it != notes(existing.id) } ?: false) ||
+            (labels?.let { it != texts(existing.id) } ?: false) ||
+            (ghostNotes?.let { it != ghosts(existing.id) } ?: false)
     }
 
     // MARK: - Decoding helpers for documents
@@ -909,7 +1268,7 @@ val Exercise.localizedDetails: String get() = if (ExerciseStore.isBundled(id)) L
 /** The categories the app creates itself, stored in English and translated on display. */
 object ExerciseCategoryName {
     val appProvided: Set<String> = setOf(
-        "Tone", "Scales", "Articulation", "Agility", "Range", ExerciseStore.noCategoryName,
+        "Tone", "Scales", "Articulation", "Agility", "Range", "Harmonies", ExerciseStore.noCategoryName,
         "Recent", "Routines", "Favorites", "Recommended", "Time Spent Singing", "New for You", "Book Lessons",
     )
 

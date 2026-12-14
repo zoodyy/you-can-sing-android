@@ -1,5 +1,6 @@
 package net.youcansing.learn2sing.ui
 
+import net.youcansing.learn2sing.model.limited
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -47,19 +48,26 @@ object ToastCenter {
         private set
     var icon by mutableStateOf(Icons.Filled.CheckCircle)
         private set
+    /** A quieter second line under the message, for a toast that has more to say than a
+     *  confirmation does. null for the usual one-line toast. */
+    var detail by mutableStateOf<String?>(null)
+        private set
     private var hide: Job? = null
     private var suppressNext = false
 
-    fun show(message: String, icon: ImageVector = Icons.Filled.CheckCircle) {
+    /** Puts `message` up, with `detail` under it if there is one, for `seconds`: a toast
+     *  with a sentence to read is given longer than the default 1.5. */
+    fun show(message: String, icon: ImageVector = Icons.Filled.CheckCircle, detail: String? = null, seconds: Double = 1.5) {
         if (suppressNext) {
             suppressNext = false
             return
         }
         hide?.cancel()
         this.icon = icon
+        this.detail = detail
         this.message = message
         hide = AppScope.launch {
-            delay(1500)
+            delay((seconds * 1000).toLong())
             this@ToastCenter.message = null
         }
     }
@@ -73,23 +81,32 @@ object ToastCenter {
 fun ToastOverlay() {
     val message = ToastCenter.message
     var shown by remember { mutableStateOf("") }
-    if (message != null) shown = message
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+    var shownDetail by remember { mutableStateOf<String?>(null) }
+    var wraps by remember { mutableStateOf(false) }
+    if (message != null) { shown = message; shownDetail = ToastCenter.detail }
+    Box(Modifier.fillMaxSize().padding(horizontal = 24.dp), contentAlignment = Alignment.Center) {
         AnimatedVisibility(
             visible = message != null,
             enter = fadeIn() + scaleIn(initialScale = 0.9f),
             exit = fadeOut() + scaleOut(targetScale = 0.9f),
         ) {
+            // A capsule while the toast fits on one line; a rounded rectangle once it
+            // takes two lines or more, where a capsule's round ends would bulge.
+            val shape = if (shownDetail != null || wraps) androidx.compose.foundation.shape.RoundedCornerShape(20.dp) else CircleShape
             Row(
                 Modifier
-                    .shadow(8.dp, CircleShape)
-                    .background(palette.material, CircleShape)
+                    .shadow(8.dp, shape)
+                    .background(palette.material, shape)
                     .padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(if (shownDetail != null) 10.dp else 8.dp),
             ) {
                 Icon(ToastCenter.icon, null, tint = palette.accent, modifier = Modifier.size(18.dp))
-                Text(shown, style = TextStyles.subheadline.copy(fontWeight = FontWeight.SemiBold), color = palette.label)
+                androidx.compose.foundation.layout.Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(shown, style = TextStyles.subheadline.copy(fontWeight = FontWeight.SemiBold), color = palette.label,
+                        onTextLayout = { wraps = it.lineCount > 1 })
+                    shownDetail?.let { Text(it, style = TextStyles.footnote, color = palette.secondaryLabel) }
+                }
             }
         }
     }
@@ -165,6 +182,8 @@ fun TextInputDialog(
     onConfirm: (String) -> Unit,
     onDismiss: () -> Unit,
     allowsEmpty: Boolean = false,
+    /** The most characters the field takes, as `String.limited` counts them. */
+    limit: Int? = null,
 ) {
     var text by remember { mutableStateOf(initial) }
     val focus = remember { FocusRequester() }
@@ -176,7 +195,7 @@ fun TextInputDialog(
             androidx.compose.foundation.layout.Column {
                 message?.let { Text(it, modifier = Modifier.padding(bottom = 12.dp)) }
                 OutlinedTextField(
-                    value = text, onValueChange = { text = it }, singleLine = true,
+                    value = text, onValueChange = { text = if (limit != null) it.limited(limit) else it }, singleLine = true,
                     placeholder = { Text(placeholder) },
                     keyboardOptions = KeyboardOptions(capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Sentences),
                     modifier = Modifier.focusRequester(focus),

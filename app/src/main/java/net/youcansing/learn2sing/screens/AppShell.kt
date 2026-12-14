@@ -116,12 +116,48 @@ fun AppShell() {
                     }
                 }
             }
+            // Over every screen, as the confetti a record bursts into flies past the tab bar.
+            net.youcansing.learn2sing.ui.ConfettiOverlay()
             ToastOverlay()
             HelpBubbleHost()
             AlertCenter.current?.let { alert ->
                 MessageDialog(alert.title, alert.message, onDismiss = { AlertCenter.dismiss() })
             }
+            CancellationFeedbackOverlay()
+            OrientationNoticeOverlay()
             if (IntroTutorial.isPresented) IntroTutorialScreen()
+        }
+        // The first turn from portrait into landscape asks whether it was meant (phones
+        // only: a tablet or an unfolded foldable is there to be turned).
+        val configuration = androidx.compose.ui.platform.LocalConfiguration.current
+        val isLandscape = configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+        val isPhone = configuration.smallestScreenWidthDp < 600
+        val currentConfiguration = androidx.compose.runtime.rememberUpdatedState(configuration)
+        androidx.compose.runtime.LaunchedEffect(isLandscape) {
+            OrientationNotice.orientationChanged(isLandscape, isPhone) {
+                currentConfiguration.value.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+            }
+        }
+        // The rating pop-up, once a run has earned it and the exercise has been left.
+        val askCount = ReviewPrompt.askCount
+        androidx.compose.runtime.LaunchedEffect(askCount) {
+            if (askCount > 0) (view.context as? Activity)?.let { ReviewSheet.request(it) }
+        }
+    }
+}
+
+/**
+ * The store's own rating sheet, which the rating pop-up puts up: Google Play's in-app
+ * review, as iOS asks StoreKit. Like StoreKit, Play decides for itself whether the sheet
+ * actually shows (it holds back for an install that didn't come from Play, or one it has
+ * asked recently), so this only asks, and goes quietly when the answer is no.
+ */
+object ReviewSheet {
+    fun request(activity: Activity) {
+        val manager = com.google.android.play.core.review.ReviewManagerFactory.create(activity)
+        manager.requestReviewFlow().addOnCompleteListener { request ->
+            if (!request.isSuccessful || activity.isFinishing || activity.isDestroyed) return@addOnCompleteListener
+            manager.launchReviewFlow(activity, request.result)
         }
     }
 }

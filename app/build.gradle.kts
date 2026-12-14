@@ -72,6 +72,14 @@ android {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
     }
+
+    lint {
+        // Play's In-App Review library brings androidx.fragment 1.1.0 along, whose
+        // FragmentActivity mishandled permission results. MainActivity is a plain
+        // ComponentActivity and no FragmentActivity is used, so the bug this check
+        // warns of can't happen here.
+        disable += "InvalidFragmentVersionForActivityResult"
+    }
 }
 
 dependencies {
@@ -95,4 +103,7 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0")
 
     implementation("com.google.oboe:oboe:1.11.0")
+
+    // The rating pop-up (iOS's SKStoreReviewController): Google Play's in-app review.
+    implementation("com.google.android.play:review:2.0.2")
 }

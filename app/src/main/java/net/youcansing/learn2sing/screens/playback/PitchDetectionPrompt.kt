@@ -148,7 +148,10 @@ fun PitchDetectionPromptSheet(onDismiss: () -> Unit) {
                     .heightIn(min = 54.dp)
                     .clip(RoundedCornerShape(14.dp))
                     .background(palette.accent.copy(alpha = 0.15f))
-                    .clickable(enabled = PitchDetectionTrial.exercise != null) { isTrying = true }
+                    .clickable(enabled = PitchDetectionTrial.exercise != null) {
+                        // Over this sheet rather than over the run.
+                        net.youcansing.learn2sing.core.MicrophonePermission.askIfNeeded { isTrying = true }
+                    }
                     .explain(PitchDetectionTrial.help)
                     .padding(16.dp),
                 horizontalArrangement = Arrangement.Center,

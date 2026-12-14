@@ -61,7 +61,9 @@ import net.youcansing.learn2sing.ui.explain
 import net.youcansing.learn2sing.ui.palette
 import kotlin.math.min
 
-private enum class RangePhase { LowIntro, LowRecording, HighIntro, HighRecording, Result }
+/** The step the test is at; each is a screen with a title of its own, which the
+ *  tutorial's statistics tell apart. */
+enum class RangePhase { LowIntro, LowRecording, HighIntro, HighRecording, Result }
 
 /** Sing your lowest and highest notes, each held for two seconds, to set a custom range. */
 @Composable
@@ -72,9 +74,11 @@ fun VocalRangeTestScreen(onFinish: () -> Unit) {
 }
 
 @Composable
-fun VocalRangeTestContent(onFinish: () -> Unit, modifier: Modifier = Modifier) {
+fun VocalRangeTestContent(onFinish: () -> Unit, modifier: Modifier = Modifier, onPhaseChange: (RangePhase) -> Unit = {}) {
     val detector = remember { PitchDetector() }
     var phase by remember { mutableStateOf(RangePhase.LowIntro) }
+    val reportPhase by androidx.compose.runtime.rememberUpdatedState(onPhaseChange)
+    LaunchedEffect(phase) { reportPhase(phase) }
     var voicedTime by remember { mutableDoubleStateOf(0.0) }
     var displayPitch by remember { mutableStateOf<Double?>(null) }
     var low by remember { mutableStateOf<Double?>(null) }

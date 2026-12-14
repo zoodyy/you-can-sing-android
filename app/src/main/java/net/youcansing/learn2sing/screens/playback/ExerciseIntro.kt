@@ -73,6 +73,17 @@ import net.youcansing.learn2sing.ui.difficultyTint
 import net.youcansing.learn2sing.ui.explain
 import net.youcansing.learn2sing.ui.palette
 import net.youcansing.learn2sing.ui.scoreChartSurface
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import net.youcansing.learn2sing.core.MicrophonePermission
+import net.youcansing.learn2sing.progress.countsAsPractice
+import net.youcansing.learn2sing.screens.HeadphonesNotice
+import net.youcansing.learn2sing.screens.HeadphonesNoticeDialog
+import net.youcansing.learn2sing.ui.AddToExercisesButton
+import net.youcansing.learn2sing.ui.AddToExercisesSheet
+import net.youcansing.learn2sing.ui.ExerciseLength
 import java.text.NumberFormat
 import java.util.UUID
 import kotlin.math.roundToInt
@@ -87,18 +98,44 @@ fun ExerciseIntroScreen(
     showsFavourite: Boolean = false,
     uploaderName: String = "",
     onSelectUploader: (() -> Unit)? = null,
-    onDownload: (() -> Unit)? = null,
+    onDownload: ((String) -> Unit)? = null,
     onSettings: (() -> Unit)? = null,
     onSkip: (() -> Unit)? = null,
     queuePosition: QueuePosition? = null,
+    /** Whether Start gives the advice to sing with headphones first, the one time it is
+     *  due. False for the audio delay test's stand-in, whose clap test listens for claps. */
+    recommendsHeadphones: Boolean = true,
+    /** Whether the time spent here counts towards the Home tab's "Time Spent Singing".
+     *  False for the same stand-in, as nothing is practised there. */
+    countsAsPractice: Boolean = true,
     onStart: () -> Unit,
 ) {
     val counts = CommunitySync.counts
-    val publicExerciseID = remember(likeID, exercise.id) { likeID ?: PublicIdentifier.exercise(exercise.id) }
+    // A bundled exercise the singer has edited is rated under an id of its own.
+    val publicExerciseID = likeID ?: ExerciseStore.ratingID(exercise.id)
     val difficulty = if (showsDifficulty) counts.difficulties[publicExerciseID] else null
     var showScore by rememberSaveable { mutableStateOf(false) }
     var isDownloaded by rememberSaveable { mutableStateOf(false) }
     var isReporting by remember { mutableStateOf(false) }
+    var isPickingCategory by remember { mutableStateOf(false) }
+    var isShowingHeadphonesNotice by remember { mutableStateOf(false) }
+    // A screen taken off the stack while the microphone question was up has nothing to start.
+    val isOnScreen = remember { booleanArrayOf(false) }
+    DisposableEffect(Unit) {
+        isOnScreen[0] = true
+        onDispose { isOnScreen[0] = false }
+    }
+    val practiceSeconds = ExerciseStore.shownLength(exercise)
+
+    /** Start: the microphone question first, when it is due, then the advice to sing
+     *  with headphones, the one time that is due (the answer to the question is part of
+     *  whether it is), then the run. */
+    fun start() {
+        MicrophonePermission.askIfNeeded {
+            if (!isOnScreen[0]) return@askIfNeeded
+            if (recommendsHeadphones && HeadphonesNotice.isDue) isShowingHeadphonesNotice = true else onStart()
+        }
+    }
     val entries = remember(ScoreHistory.revision, exercise.id) { ScoreHistory.entries(exercise.id) }
     val report = likeID?.let {
         CommunityReport.Exercise(it, exercise.name, CommunitySync.uploaderID(it), uploaderName)
@@ -132,7 +169,7 @@ fun ExerciseIntroScreen(
             }
         },
     ) { padding ->
-        Column(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize().then(countsAsPractice(exercise.id, countsAsPractice))) {
             Column(
                 Modifier
                     .weight(1f)
@@ -155,13 +192,24 @@ fun ExerciseIntroScreen(
                         Text(uploaderName, style = TextStyles.subheadline, color = palette.accent)
                     }
                 }
-                difficulty?.let { DifficultyRow(it) }
+                // The length and the stars share a line, one at each edge, so the length
+                // takes no room the screen didn't have spare.
+                if (practiceSeconds != null || difficulty != null) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        practiceSeconds?.let { LengthRow(it) }
+                        Spacer(Modifier.weight(1f))
+                        difficulty?.let { DifficultyRow(it) }
+                    }
+                }
                 Text(details.ifEmpty { L("No description.") }, style = TextStyles.body, color = palette.secondaryLabel,
                     modifier = Modifier.explain(L("What to do in this exercise. Whoever made it writes this in the exercise's settings.")))
                 AnimatedVisibility(showScore) {
+                    // The line is in the accent colour here, which is what marks the
+                    // record on the result screen, so the record wears a 100% score's colour.
                     ScoreHistoryChart(
-                        entries, palette.accent,
-                        Modifier
+                        entries, palette.accent, recordTint = difficultyTint(0.0, palette.isDark),
+                        modifier = Modifier
                             .fillMaxWidth()
                             .height(if (compact) 200.dp else 416.dp)
                             .clip(RoundedCornerShape(14.dp))
@@ -194,32 +242,13 @@ fun ExerciseIntroScreen(
             }
 
             if (onDownload != null) {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp)
-                        .padding(bottom = 8.dp)
-                        .heightIn(min = 54.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(palette.accent.copy(alpha = 0.15f))
-                        .clickable(enabled = !isDownloaded) {
-                            onDownload()
-                            isDownloaded = true
-                        }
-                        .explain(L("Copies this exercise into your own library, where you can change it and keep your scores for it."))
-                        .padding(16.dp),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(if (isDownloaded) Icons.Filled.Check else Icons.Outlined.ArrowCircleDown, null,
-                        tint = palette.accent, modifier = Modifier.size(20.dp))
-                    Spacer(Modifier.size(8.dp))
-                    Text(if (isDownloaded) L("Added to Exercises") else L("Download"), style = TextStyles.headline, color = palette.accent)
+                AddToExercisesButton(isDownloaded, Modifier.padding(horizontal = 16.dp).padding(bottom = 8.dp)) {
+                    isPickingCategory = true
                 }
             }
 
             BottomBar {
-                PrimaryButton(queuePosition?.title(L("Start")) ?: L("Start"), onStart, Modifier.weight(1f),
+                PrimaryButton(queuePosition?.title(L("Start")) ?: L("Start"), ::start, Modifier.weight(1f),
                     help = L("Begins the exercise. Sing along with the notes as they scroll past, and you get a score at the end."))
                 if (onSkip != null) {
                     QueueSkipButton(L("Skip Exercise"), L("Leaves this exercise unsung and moves on to the next one in the queue."), onSkip)
@@ -229,6 +258,38 @@ fun ExerciseIntroScreen(
     }
 
     if (isReporting && report != null) CommunityReportSheet(report) { isReporting = false }
+    if (isPickingCategory && onDownload != null) {
+        AddToExercisesSheet(
+            onPick = { category ->
+                isPickingCategory = false
+                // Both at once: the count of downloads goes up as the button says it's added.
+                onDownload(category)
+                isDownloaded = true
+            },
+            onDismiss = { isPickingCategory = false },
+        )
+    }
+    if (isShowingHeadphonesNotice) HeadphonesNoticeDialog {
+        isShowingHeadphonesNotice = false
+        if (isOnScreen[0]) onStart()
+    }
+}
+
+/** How long the exercise takes to sing through, with the recommendation card's clock. */
+@Composable
+private fun LengthRow(seconds: Int) {
+    val length = ExerciseLength.text(seconds)
+    val label = L("Length")
+    Row(
+        Modifier
+            .clearAndSetSemantics { contentDescription = "$label, $length" }
+            .explain(L("How long this exercise takes to sing through, every repetition included. A finished run adds this much to the Home tab's “Time Spent Singing”.")),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Icon(Icons.Outlined.Schedule, null, tint = palette.secondaryLabel, modifier = Modifier.size(15.dp))
+        Text(length, style = TextStyles.subheadline.copy(fontFeatureSettings = "tnum"), color = palette.secondaryLabel)
+    }
 }
 
 @Composable
@@ -236,7 +297,7 @@ private fun DifficultyRow(difficulty: Double) {
     val hardness = 1 - difficulty / 100
     var bounds by remember { mutableStateOf(IntRect.Zero) }
     val dark = palette.isDark
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+    Row(horizontalArrangement = Arrangement.End) {
         Row(
             Modifier
                 .onGloballyPositioned {

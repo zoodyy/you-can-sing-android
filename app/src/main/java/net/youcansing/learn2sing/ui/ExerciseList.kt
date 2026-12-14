@@ -169,7 +169,8 @@ fun ExerciseList(
     modifier: Modifier = Modifier,
     state: LazyListState = rememberLazyListState(),
     contentPadding: PaddingValues = PaddingValues(),
-    onSelectUploader: ((String) -> Unit)? = null,
+    /** Hears the id of the exercise whose grey uploader name was tapped. */
+    onSelectUploader: ((UUID) -> Unit)? = null,
     onRefresh: (suspend () -> Unit)? = null,
     onSettings: ((UUID) -> Unit)? = null,
     onDelete: ((UUID) -> Unit)? = null,
@@ -554,7 +555,7 @@ private fun ExerciseRowView(
     openSwipe: Boolean,
     onSwipeOpen: (Boolean) -> Unit,
     onClick: () -> Unit,
-    onSelectUploader: ((String) -> Unit)?,
+    onSelectUploader: ((UUID) -> Unit)?,
     onSettings: (() -> Unit)?,
     onDelete: (() -> Unit)?,
     cardContent: @Composable (ExerciseListRow) -> Unit,
@@ -667,7 +668,7 @@ private fun ExerciseRowView(
                         if (!uploader.isNullOrEmpty()) {
                             Spacer(Modifier.width(8.dp))
                             Text(uploader, style = TextStyles.subheadline, color = palette.secondaryLabel, maxLines = 1,
-                                modifier = if (onSelectUploader != null) Modifier.clickable { onSelectUploader(uploader) } else Modifier)
+                                modifier = if (onSelectUploader != null) Modifier.clickable { onSelectUploader(row.exercise.id) } else Modifier)
                         }
                     }
                     if (row.pattern.isNotEmpty()) PatternThumbnail(row.pattern)

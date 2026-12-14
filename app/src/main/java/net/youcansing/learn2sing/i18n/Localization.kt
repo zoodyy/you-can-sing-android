@@ -32,6 +32,17 @@ enum class AppLanguage(val code: String, val nativeName: String, val englishName
     Chinese("zh-Hans", "简体中文", "Chinese (Simplified)"),
     Arabic("ar", "العربية", "Arabic");
 
+    /** `nativeName` and `englishName` as they read inside a parenthesis of their own,
+     *  on the Language screen's Automatic row: never "Automático (Português (Brasil))". */
+    val nativeNameInline: String get() = if (this == Portuguese) "Português do Brasil" else nativeName
+
+    val englishNameInline: String
+        get() = when (this) {
+            Portuguese -> "Brazilian Portuguese"
+            Chinese -> "Simplified Chinese"
+            else -> englishName
+        }
+
     /** Drives number and date formatting in the app's language, not the device's. */
     val locale: Locale get() = Locale.forLanguageTag(code)
 
@@ -41,33 +52,105 @@ enum class AppLanguage(val code: String, val nativeName: String, val englishName
 
     companion object {
         fun from(code: String?): AppLanguage? = entries.firstOrNull { it.code == code }
+
+        /**
+         * The language Automatic shows the app in: the one the device is set to, when
+         * the app has it, and English when it doesn't. Only the device's first language
+         * counts. Matched the way iOS picks an app's localization: Portuguese (Portugal)
+         * gets Portuguese (Brazil), Spanish (Mexico) gets Spanish, and Traditional
+         * Chinese gets English rather than the Simplified script.
+         */
+        val device: AppLanguage
+            get() {
+                val locale = android.content.res.Resources.getSystem().configuration.locales[0] ?: return English
+                return when (val language = locale.language) {
+                    "pt" -> Portuguese
+                    "zh" -> {
+                        val script = locale.script
+                        val traditional = script == "Hant" || (script.isEmpty() && locale.country in setOf("TW", "HK", "MO"))
+                        if (traditional) English else Chinese
+                    }
+                    else -> entries.firstOrNull { it.code == language } ?: English
+                }
+            }
     }
 }
 
+/** The row checked in Settings ▸ Language: one of the app's languages, or Automatic,
+ *  which stands for whichever of them the device's language is. */
+sealed class LanguageChoice {
+    data object Automatic : LanguageChoice()
+    data class Specific(val language: AppLanguage) : LanguageChoice()
+
+    /** How the profile document records the choice: "automatic", or the language's code. */
+    val profileValue: String
+        get() = when (this) {
+            Automatic -> "automatic"
+            is Specific -> language.code
+        }
+}
+
 /**
- * Holds the selected language. Chosen in Settings ▸ Language rather than following the
- * device, so it lives in the app's own store and only there: it is deliberately absent
- * from the profile the backup uploads, so a reinstall comes back up in English.
+ * Holds the chosen language and the one the app is displayed in. Chosen in Settings ▸
+ * Language: "Automatic", the default, follows the device's language (English where the
+ * app doesn't have it), and every other row fixes one language. The choice lives in the
+ * app's own store alone: the profile reports it (`selectedLanguage`) but nothing ever
+ * reads that back, so a reinstall comes back up on Automatic.
  */
 object LanguageManager {
+    /** Holds the code of a language picked on the Language screen; Automatic is the
+     *  key's absence, so a new install follows the device. */
     const val storageKey = "appLanguage"
 
     private lateinit var context: Context
     private val tables = HashMap<AppLanguage, Map<String, String>>()
 
-    /** Observed by every screen through `L`, so picking a language repaints the app. */
+    /** The row checked on the Language screen: the only thing anything sets. */
+    var choice by mutableStateOf<LanguageChoice>(LanguageChoice.Automatic)
+        private set
+
+    /** The language the app is displayed in: the chosen one, or the device's for
+     *  Automatic. Observed by every screen through `L`, so a change repaints the app. */
     var language by mutableStateOf(AppLanguage.English)
+        private set
+
+    /** What Automatic stands for, shown beside it on the Language screen. */
+    var deviceLanguage by mutableStateOf(AppLanguage.English)
         private set
 
     fun init(context: Context) {
         this.context = context.applicationContext
-        language = AppLanguage.from(Defaults.string(storageKey)) ?: AppLanguage.English
+        // Unset means Automatic, and so does a code the app has no language for.
+        val stored = AppLanguage.from(Defaults.string(storageKey))
+        deviceLanguage = AppLanguage.device
+        choice = stored?.let { LanguageChoice.Specific(it) } ?: LanguageChoice.Automatic
+        language = stored ?: deviceLanguage
     }
 
-    fun select(language: AppLanguage) {
-        if (language == this.language) return
-        this.language = language
-        Defaults.set(storageKey, language.code)
+    fun choose(choice: LanguageChoice) {
+        if (choice == this.choice) return
+        this.choice = choice
+        when (choice) {
+            LanguageChoice.Automatic -> Defaults.remove(storageKey)
+            is LanguageChoice.Specific -> Defaults.set(storageKey, choice.language.code)
+        }
+        resolve()
+    }
+
+    /** The device's language may have changed (the system announced a new locale). */
+    fun refreshDeviceLanguage() {
+        val device = AppLanguage.device
+        if (device == deviceLanguage) return
+        deviceLanguage = device
+        resolve()
+    }
+
+    private fun resolve() {
+        val resolved = when (val c = choice) {
+            LanguageChoice.Automatic -> deviceLanguage
+            is LanguageChoice.Specific -> c.language
+        }
+        if (resolved != language) language = resolved
     }
 
     /** The translations for `language`, read from its asset once. */

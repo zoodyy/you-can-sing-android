@@ -40,6 +40,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.material.icons.filled.Schedule
+import net.youcansing.learn2sing.core.Defaults
+import net.youcansing.learn2sing.model.RecommendationDifficulty
+import net.youcansing.learn2sing.progress.RunSource
+import net.youcansing.learn2sing.ui.Durations
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import net.youcansing.learn2sing.community.CommunitySync
@@ -65,6 +70,7 @@ import net.youcansing.learn2sing.screens.exercises.ExerciseSettingsScreen
 import net.youcansing.learn2sing.screens.playback.ExerciseIntroScreen
 import net.youcansing.learn2sing.screens.playback.PlaybackScreen
 import net.youcansing.learn2sing.screens.settings.HomeTabSettingsScreen
+import net.youcansing.learn2sing.screens.settings.DifficultyRangeScreen
 import net.youcansing.learn2sing.store.ExerciseCategoryName
 import net.youcansing.learn2sing.store.ExerciseStore
 import net.youcansing.learn2sing.ui.DifficultyStars
@@ -146,6 +152,18 @@ object HomeTab {
     private var routineQueueSources = HashMap<UUID, List<UUID>>()
     var isPlayingRecommendedRow = false
     var playQueue: List<UUID> = emptyList()
+    /** Where the exercises of `playQueue` are listed, which the score history notes
+     *  beside a run started from one of them (see `RunSource`). */
+    var playQueueSource: RunSource? = null
+
+    /** Where the score history says a run started from a row of `category` came from:
+     *  only the categories whose rows open the `Play` route are named. */
+    fun runSource(category: String): RunSource? = when (category) {
+        HomeCategories.recommended -> RunSource.RecommendedList
+        HomeCategories.favourites -> RunSource.Favorites
+        HomeCategories.recent -> RunSource.Recent
+        else -> null
+    }
 
     init {
         nav.listeners += { old, new ->
@@ -232,33 +250,73 @@ object HomeTab {
     val recommendationExercises: List<Exercise>
         get() = RecommendationQueue.order.mapNotNull { ExerciseStore.exercise(it) }
 
-    fun holdRecommendation(recommendation: List<Exercise>) {
-        RecommendationQueue.hold(recommendation.map { it.id }, RecommendedExercises.minutes, limitScales)
-    }
-
     private val limitScales: Boolean
         get() = boolPref(RecommendedExercises.limitScalesKey, RecommendedExercises.defaultLimitScales).value
 
-    fun recommendedExercises(): List<Exercise> = ExerciseStore.recommendedExercises(
-        RecommendedExercises.minutes, SkillLevelStore.level, SkillLevelStore.hardness, limitScales)
+    /** How hard what "Recommended" suggests may be (Settings ▸ Home Tab). Read through
+     *  the store's versions so a screen showing it follows a change. */
+    val difficulty: RecommendationDifficulty
+        get() {
+            Defaults.version(RecommendationDifficulty.autoKey).intValue
+            Defaults.version(RecommendationDifficulty.lowestKey).intValue
+            Defaults.version(RecommendationDifficulty.highestKey).intValue
+            return RecommendationDifficulty.current
+        }
+
+    /** The exercises to suggest, easiest first: enough to fill `minutes` of practice,
+     *  within the difficulty range. */
+    fun recommendedExercises(minutes: Int = RecommendedExercises.minutes): List<Exercise> = ExerciseStore.recommendedExercises(
+        minutes, SkillLevelStore.level, SkillLevelStore.hardness, difficulty, limitScales)
+
+    /** The batch held since "Recommended" was last opened, while the queue still holds one. */
+    fun heldRecommendation(): List<Exercise>? =
+        RecommendationQueue.held(RecommendedExercises.minutes, limitScales, difficulty, ExerciseStore.recommendationWhitelist)
+            ?.mapNotNull { ExerciseStore.exercise(it) }?.takeIf { it.isNotEmpty() }
 
     /** What "Recommended" offers: the batch held from earlier, or a fresh one. */
-    fun recommendation(): List<Exercise> {
-        RecommendationQueue.held(RecommendedExercises.minutes, limitScales, ExerciseStore.recommendationWhitelist)?.let { held ->
-            val exercises = held.mapNotNull { ExerciseStore.exercise(it) }
-            if (exercises.isNotEmpty()) return exercises
-        }
-        return recommendedExercises()
+    fun recommendation(): List<Exercise> = heldRecommendation() ?: recommendedExercises()
+
+    /** What singing `exercises` through once adds to today's square in "Time Spent
+     *  Singing": every run's length, rounded the way a finished run files it. */
+    fun practiceSeconds(exercises: List<Exercise>): Int =
+        exercises.sumOf { ExerciseStore.shownLength(it) ?: ExerciseStore.practiceSeconds(it) }
+
+    /** Hold on to what "Recommended" is showing, as it is opened: the batch already held,
+     *  with its chosen time and check marks, or a fresh draw with neither. */
+    fun holdRecommendation() {
+        val held = heldRecommendation()
+        RecommendationQueue.hold((held ?: recommendedExercises()).map { it.id }, RecommendedExercises.minutes, limitScales,
+            difficulty, if (held == null) null else RecommendationQueue.targetMinutes, isNew = held == null)
     }
 
-    fun openRecommendations(recommendation: List<Exercise>) {
-        holdRecommendation(recommendation)
+    /** Where the queue screen's start button picks the queue up: the first exercise not
+     *  yet sung from it, once any of them has been. */
+    val recommendationResumeIndex: Int?
+        get() {
+            val exercises = recommendationExercises
+            val sung = RecommendationQueue.sung
+            if (exercises.none { it.id in sung }) return null
+            return exercises.indexOfFirst { it.id !in sung }.takeIf { it >= 0 }
+        }
+
+    fun openRecommendations() {
+        holdRecommendation()
         nav.push(ExerciseRoute.RecommendationIntro)
     }
 
+    /** A new batch for the same time, with the shown exercises counted as sung. */
     fun reloadRecommendations() {
         ExerciseStore.markPassedOver(recommendationExercises.map { it.id })
-        RecommendationQueue.hold(recommendedExercises().map { it.id }, RecommendedExercises.minutes, limitScales)
+        val target = RecommendationQueue.targetMinutes
+        RecommendationQueue.hold(recommendedExercises(target ?: RecommendedExercises.minutes).map { it.id },
+            RecommendedExercises.minutes, limitScales, difficulty, target, isNew = true)
+    }
+
+    /** The queue screen's time button: a new batch drawn to fill `minutes`, held along
+     *  with that time; the daily practice time stays as it is. */
+    fun retargetRecommendations(minutes: Int) {
+        RecommendationQueue.hold(recommendedExercises(minutes).map { it.id }, RecommendedExercises.minutes, limitScales,
+            difficulty, minutes, isNew = true)
     }
 
     fun advanceRecommendations(after: Int) {
@@ -322,8 +380,8 @@ object HomeTab {
         }
     }
 
-    fun downloadCommunity(exercise: Exercise) {
-        val copy = ExerciseStore.downloadCopy(exercise)
+    fun downloadCommunity(exercise: Exercise, category: String) {
+        val copy = ExerciseStore.downloadCopy(exercise, category)
         CommunitySync.registerDownload(exercise.id)
         CommunitySync.inheritDifficulty(copy.id, exercise.id)
     }
@@ -355,8 +413,12 @@ fun HomeDestination(route: Route) {
         is ExerciseRoute.Playback -> ExerciseStore.exercise(route.id)?.let { ex ->
             PlaybackScreen(
                 ex,
+                source = HomeTab.playQueueSource,
                 onScoreExit = { nav.pop(2) },
                 onScoreNext = HomeTab.nextExercise(route.id)?.let { next -> { nav.replaceTop(ExerciseRoute.Play(next), popping = 1) } },
+                // Sung from "Recommended" shown as a list, it is sung from the batch the
+                // card's queue shows as much as from that queue itself.
+                onRunFinished = { if (HomeTab.isPlayingRecommendedRow) RecommendationQueue.markSung(route.id) },
             )
         }
         is ExerciseRoute.Settings -> if (ExerciseStore.exercise(route.id) != null) ExerciseSettingsScreen(route.id)
@@ -397,35 +459,50 @@ fun HomeDestination(route: Route) {
             if (route.index < exercises.size) {
                 PlaybackScreen(
                     exercises[route.index],
+                    source = RunSource.Routines,
                     scoreExitTitle = if (route.index + 1 < exercises.size)
                         QueuePosition(route.index + 2, exercises.size).title(L("Next")) else L("Exit"),
                     onScoreExit = { HomeTab.advanceRoutine(route.id, route.index) },
                 )
             }
         }
-        ExerciseRoute.RecommendationIntro -> ExerciseQueueIntroScreen(
+        ExerciseRoute.RecommendationIntro -> {
+          // Once something has been sung from the queue, the start button carries on from
+          // the first exercise left, exactly as tapping that exercise's row would.
+          val isResuming = HomeTab.recommendationResumeIndex != null
+          ExerciseQueueIntroScreen(
             order = RecommendationQueue.order,
             onOrderChange = { RecommendationQueue.reorder(it) },
             title = ExerciseCategoryName.localized(HomeCategories.recommended),
-            startTitle = L("Play Recommended Exercises"),
+            startTitle = if (isResuming) L("Continue") else L("Play Recommended Exercises"),
+            startHelp = if (isResuming) L("Sings the exercises above one after the other, from the first one without a check mark.")
+                else L("Sings the exercises above one after the other, from the top."),
+            sung = RecommendationQueue.sung,
+            time = QueueTime(HomeTab.practiceSeconds(HomeTab.recommendationExercises), RecommendationQueue.drawnMinutes) {
+                HomeTab.retargetRecommendations(it)
+            },
             onSelect = { exerciseID ->
                 val index = HomeTab.recommendationExercises.indexOfFirst { it.id == exerciseID }
                 if (index >= 0) nav.push(ExerciseRoute.RecommendationPlay(index))
             },
             onReload = { HomeTab.reloadRecommendations() },
-            onStart = { nav.push(ExerciseRoute.RecommendationPlay(0)) },
+            onStart = { nav.push(ExerciseRoute.RecommendationPlay(HomeTab.recommendationResumeIndex ?: 0)) },
             actions = {
                 IconButton(onClick = { nav.push(ExerciseRoute.HomeTabSettings) },
                     modifier = Modifier.explain(L("Opens the settings these suggestions are made under: how long you practice a day, and which exercises may be picked."))) {
                     Icon(Icons.Filled.Tune, L("Settings"))
                 }
             },
-        )
+          )
+        }
         ExerciseRoute.HomeTabSettings -> HomeTabSettingsScreen(
             openCategories = { nav.push(ExerciseRoute.EditCategories) },
             openWhitelist = { nav.push(ExerciseRoute.RecommendationWhitelist) },
+            openDifficultyRange = { nav.push(ExerciseRoute.RecommendationDifficulty) },
         )
         ExerciseRoute.RecommendationWhitelist -> RecommendationWhitelistScreen()
+        ExerciseRoute.RecommendationDifficulty -> DifficultyRangeScreen()
+        ExerciseRoute.PracticeHistory -> PracticeHistoryScreen()
         is ExerciseRoute.RecommendationPlay -> {
             val exercises = HomeTab.recommendationExercises
             if (route.index < exercises.size) {
@@ -441,11 +518,15 @@ fun HomeDestination(route: Route) {
         is ExerciseRoute.RecommendationPlayback -> {
             val exercises = HomeTab.recommendationExercises
             if (route.index < exercises.size) {
+                // By id: the queue may be re-indexed by the time the run ends.
+                val exerciseID = exercises[route.index].id
                 PlaybackScreen(
                     exercises[route.index],
+                    source = RunSource.Recommended,
                     scoreExitTitle = if (route.index + 1 < exercises.size)
                         QueuePosition(route.index + 2, exercises.size).title(L("Next")) else L("Exit"),
                     onScoreExit = { HomeTab.advanceRecommendations(route.index) },
+                    onRunFinished = { RecommendationQueue.markSung(exerciseID) },
                 )
             }
         }
@@ -457,17 +538,18 @@ fun HomeDestination(route: Route) {
                 likeID = ex.id,
                 uploaderName = ex.uploaderName,
                 onSelectUploader = uploader?.let { { nav.push(ExerciseRoute.User(it, ex.uploaderName)) } },
-                onDownload = { HomeTab.downloadCommunity(ex) },
+                onDownload = { category -> HomeTab.downloadCommunity(ex, category) },
             ) { nav.push(ExerciseRoute.CommunityPlayback(route.id)) }
         }
         is ExerciseRoute.CommunityPlayback -> CommunitySync.exercise(route.id)?.let { ex ->
             PlaybackScreen(
                 ex,
+                source = RunSource.NewForYou,
                 onScoreExit = { nav.pop(2) },
                 onScoreNext = HomeTab.nextCommunityExercise(route.id)?.let { next ->
                     { nav.replaceTop(ExerciseRoute.CommunityPlay(next), popping = 1) }
                 },
-                onScoreDownload = { HomeTab.downloadCommunity(ex) },
+                onScoreDownload = { category -> HomeTab.downloadCommunity(ex, category) },
                 communityID = ex.id,
             )
         }
@@ -524,16 +606,23 @@ private fun HomeScreen() {
     val heldOrder = RecommendationQueue.order
     val playHistory = ExerciseStore.playHistory
 
-    val recommended = remember(exercises, practiceMinutes, skill, hardness, limitScales, whitelist, playHistory) {
-        HomeTab.recommendedExercises()
+    val difficulty = HomeTab.difficulty
+    val recommended = remember(exercises, practiceMinutes, skill, hardness, limitScales, difficulty, whitelist, playHistory) {
+        HomeTab.recommendedExercises(practiceMinutes)
     }
-    val recommendation = remember(recommended, heldOrder, practiceMinutes, limitScales, whitelist) {
-        RecommendationQueue.held(practiceMinutes, limitScales, whitelist)
+    val recommendation = remember(recommended, heldOrder, practiceMinutes, limitScales, difficulty, whitelist) {
+        RecommendationQueue.held(practiceMinutes, limitScales, difficulty, whitelist)
             ?.mapNotNull { id -> exercises.firstOrNull { it.id == id } }
             ?.takeIf { it.isNotEmpty() } ?: recommended
     }
+    // What singing the whole suggestion through once adds to today's square.
+    val recommendationSeconds = remember(recommendation, ExerciseStore.patternRevision) { HomeTab.practiceSeconds(recommendation) }
+    // The category most of the suggestion belongs to, passing over "Scales" unless the
+    // batch is nothing but scales: the app ships with so many that they would be the
+    // card's name more often than not.
     val recommendedCategory = remember(recommendation, ExerciseStore.categories) {
-        val counts = recommendation.groupingBy { it.category }.eachCount()
+        val counts = recommendation.groupingBy { it.category }.eachCount().toMutableMap()
+        if (counts.size > 1) counts.remove(RecommendedExercises.scalesCategory)
         val order = ExerciseStore.categories
         counts.entries.maxWithOrNull(compareBy<Map.Entry<String, Int>> { it.value }
             .thenByDescending { order.indexOf(it.key).let { i -> if (i < 0) Int.MAX_VALUE else i } })?.key
@@ -602,27 +691,33 @@ private fun HomeScreen() {
 
     Screen(
         title = L("Home"),
-        titleContent = { ReorderableTitle(L("Home"), isDragging) },
+        titleContent = {
+            ReorderableTitle(L("Home"), isDragging, net.youcansing.learn2sing.ui.TabTitleMenu(
+                L("Home Tab Settings"), net.youcansing.learn2sing.screens.settings.SettingsScreenID.HomeTab,
+                L("Opens a menu with this tab's settings and “Edit Categories”, where you reorder the categories and hide the ones you don't use."),
+                editCategories = { HomeTab.nav.push(ExerciseRoute.EditCategories) }))
+        },
     ) { padding ->
         ExerciseList(
             sections = sections,
             contentPadding = padding,
             onSelect = { id, category ->
                 when (id) {
-                    HomeCategories.recommendationRowID -> { HomeTab.openRecommendations(recommendation); return@ExerciseList }
+                    HomeCategories.recommendationRowID -> { HomeTab.openRecommendations(); return@ExerciseList }
                     HomeCategories.bookLessonsRowID -> { nav.push(ExerciseRoute.BookLessons); return@ExerciseList }
                     HomeCategories.newForYouRetryRowID -> { AppScope.launch { NewForYouFeed.refresh() }; return@ExerciseList }
                 }
                 HomeTab.playQueue = rows(category).map { it.id }
-                if (category == HomeCategories.recommended) {
-                    HomeTab.holdRecommendation(recommendation)
-                    HomeTab.isPlayingRecommendedRow = true
-                }
+                HomeTab.playQueueSource = HomeTab.runSource(category)
+                if (category == HomeCategories.recommended) HomeTab.holdRecommendation()
                 if (category == HomeCategories.newForYou) {
                     nav.push(ExerciseRoute.CommunityPlay(id))
                     return@ExerciseList
                 }
                 HomeTab.open(id, asPlay = true)
+                // Said once the row has opened, since opening it clears the say of
+                // whatever row opened the last one.
+                if (category == HomeCategories.recommended) HomeTab.isPlayingRecommendedRow = true
             },
             onSettings = { HomeTab.open(it, asPlay = false) },
             onDelete = { id -> routinePendingDelete = ExerciseStore.routines.firstOrNull { it.id == id } },
@@ -642,8 +737,9 @@ private fun HomeScreen() {
             highlightedID = HomeTab.highlightedRoutineID,
             cardContent = { row ->
                 when ((row.content as? ExerciseRowContent.Card)?.kind) {
-                    "calendar" -> PracticeCalendarCard(PracticeLog.recentDays(PracticeCalendar.dayCount), practiceMinutes)
-                    "recommendation" -> RecommendationCard(row.exercise.name, skill)
+                    "calendar" -> PracticeCalendarCard(PracticeLog.recentDays(PracticeCalendar.dayCount), practiceMinutes,
+                        onExpand = { if (nav.top.route != ExerciseRoute.PracticeHistory) nav.push(ExerciseRoute.PracticeHistory) })
+                    "recommendation" -> RecommendationCard(row.exercise.name, recommendationSeconds, skill)
                     "bookLessons" -> BookLessonsCard(row.exercise.name, BookLessonProgress.finishedCount,
                         BookLessonLibrary.shared.lessons.size)
                 }
@@ -664,13 +760,21 @@ private fun HomeScreen() {
 }
 
 @Composable
-fun RecommendationCard(category: String, skill: Double) {
+fun RecommendationCard(category: String, seconds: Int, skill: Double) {
     HomeCard(
         icon = Icons.Filled.PlayCircle,
-        help = L("Tap to sing everything the app suggests for you today, one exercise after another. The stars are your own level, which the suggestions are pitched at."),
+        help = L("Tap to sing everything the app suggests for you today, one exercise after another. The time is what singing them all adds to today's “Time Spent Singing”, and the stars are your own level, which the suggestions are pitched at."),
     ) { height ->
         Text(ExerciseCategoryName.localized(category), style = TextStyles.title2.copy(fontWeight = FontWeight.SemiBold),
             color = palette.label, textAlign = TextAlign.Center, maxLines = 2)
+        // How long singing the whole suggestion through takes, written the way the
+        // calendar's bubble writes a day.
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(height * 0.03f)) {
+            val size = (height.value * 0.11f).sp
+            Icon(Icons.Filled.Schedule, null, tint = palette.secondaryLabel, modifier = Modifier.size(height * 0.12f))
+            Text(Durations.practice(seconds), style = TextStyles.subheadline.copy(fontSize = size, fontWeight = FontWeight.SemiBold),
+                color = palette.secondaryLabel, maxLines = 1)
+        }
         DifficultyStars(skill / 100, starSize = (height.value * 0.15f).dp)
     }
 }

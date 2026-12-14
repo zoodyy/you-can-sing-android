@@ -56,6 +56,13 @@ object PublicIdentifier {
     /** The public id an exercise is published under, as a UUID. */
     fun exercise(id: UUID): UUID = UUID.fromString(derived(id.toString()))
 
+    /** The public id a bundled exercise is rated under once this user has edited it, in
+     *  place of the one `exercise` derives, which every install shares because the
+     *  bundle's ids are fixed (see `ExerciseStore.ratingID`). The device id goes into it
+     *  as well, so it belongs to this install alone and stays the same after a reinstall. */
+    fun editedBundledExercise(id: UUID): UUID =
+        UUID.fromString(derived("edited-bundled/${DeviceIdentifier.uuidString}/${id.toString().uppercase(Locale.ROOT)}"))
+
     private fun derived(name: String): String {
         val input = ByteBuffer.allocate(16)
             .putLong(namespace.mostSignificantBits)

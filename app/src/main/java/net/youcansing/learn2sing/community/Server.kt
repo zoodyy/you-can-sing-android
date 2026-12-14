@@ -28,9 +28,16 @@ object Server {
         return builder.build().toString()
     }
 
-    /** One request; null when it never got an answer (offline, timed out). */
+    /** The most a page of community records may weigh: other users' documents, which may
+     *  have been posted by hand, so no more of an answer is read than a page could need. */
+    const val maxPageBytes = 16_000_000
+    /** The most a public profile fetch may weigh. */
+    const val maxProfileBytes = 1_000_000
+
+    /** One request; null when it never got an answer (offline, timed out) or when the
+     *  answer runs past `maxBytes`. */
     suspend fun request(method: String, url: String, body: ByteArray? = null,
-                        contentType: String? = null): Response? = withContext(Dispatchers.IO) {
+                        contentType: String? = null, maxBytes: Int = Int.MAX_VALUE): Response? = withContext(Dispatchers.IO) {
         try {
             val connection = URL(url).openConnection() as HttpURLConnection
             connection.requestMethod = method
@@ -47,10 +54,16 @@ object Server {
                 connection.outputStream.close()
             }
             val status = connection.responseCode
+            // A length the server announces up front settles it before a byte is read.
+            if (connection.contentLengthLong > maxBytes) {
+                connection.disconnect()
+                return@withContext null
+            }
             val stream = if (status in 200..299) connection.inputStream else connection.errorStream
-            val data = stream?.use { it.readBytes() } ?: ByteArray(0)
+            val data = stream?.use { readBounded(it, maxBytes) }
             connection.disconnect()
-            Response(status, data)
+            if (data == null && stream != null) return@withContext null
+            Response(status, data ?: ByteArray(0))
         } catch (e: IOException) {
             Log.w("Server", "$method $url failed: ${e.message}")
             null
@@ -60,7 +73,19 @@ object Server {
         }
     }
 
-    suspend fun get(url: String) = request("GET", url)
+    private fun readBounded(stream: java.io.InputStream, maxBytes: Int): ByteArray? {
+        val out = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(16_384)
+        while (true) {
+            val read = stream.read(buffer)
+            if (read < 0) break
+            out.write(buffer, 0, read)
+            if (out.size() > maxBytes) return null
+        }
+        return out.toByteArray()
+    }
+
+    suspend fun get(url: String, maxBytes: Int = Int.MAX_VALUE) = request("GET", url, maxBytes = maxBytes)
     suspend fun post(url: String, json: String? = null) =
         request("POST", url, json?.toByteArray(Charsets.UTF_8), if (json != null) "application/json" else null)
     suspend fun delete(url: String) = request("DELETE", url)

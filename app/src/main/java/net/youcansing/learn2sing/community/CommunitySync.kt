@@ -32,11 +32,21 @@ import net.youcansing.learn2sing.core.sortedKeys
 import net.youcansing.learn2sing.core.upper
 import net.youcansing.learn2sing.model.Exercise
 import net.youcansing.learn2sing.model.ExerciseDifficulty
+import net.youcansing.learn2sing.model.ExerciseLimits
 import net.youcansing.learn2sing.model.ExerciseVisibility
 import net.youcansing.learn2sing.model.MIDINote
 import net.youcansing.learn2sing.model.MIDIText
+import net.youcansing.learn2sing.model.PatternExtent
+import net.youcansing.learn2sing.model.TextLimit
+import net.youcansing.learn2sing.model.capped
 import net.youcansing.learn2sing.model.decodeNotes
 import net.youcansing.learn2sing.model.decodeTexts
+import net.youcansing.learn2sing.model.fitsLength
+import net.youcansing.learn2sing.model.fitsTimeline
+import net.youcansing.learn2sing.model.limited
+import net.youcansing.learn2sing.model.limitedToUTF8Bytes
+import net.youcansing.learn2sing.model.mostRepeats
+import net.youcansing.learn2sing.model.withinLimits
 import net.youcansing.learn2sing.profile.AccountBlock
 import net.youcansing.learn2sing.profile.BlockedUsers
 import net.youcansing.learn2sing.profile.ProfilePictureDoc
@@ -49,21 +59,48 @@ import net.youcansing.learn2sing.settings.DeleteEverything
 import net.youcansing.learn2sing.store.ExerciseStore
 import java.util.UUID
 
-/** The document persisted per public exercise: the exercise with its pattern. A null
- *  exercise is a tombstone older versions left behind. */
+/** The document persisted per public exercise: the exercise with its pattern, labels and
+ *  ghost notes. A null exercise is a tombstone: what an unshared exercise's record is
+ *  written over with before it is deleted. */
 class SharedExerciseDoc(
     val userID: String,
-    val exercise: Exercise?,
-    val midi: List<MIDINote>,
-    val texts: List<MIDIText>?,
-    val createdAt: Double?,
+    val exercise: Exercise? = null,
+    val midi: List<MIDINote> = emptyList(),
+    val texts: List<MIDIText>? = null,
+    /** The notes played along with `midi` but never sung. Left out when there are none,
+     *  and a key of its own, so the versions that predate it read the melody alone. */
+    val ghosts: List<MIDINote>? = null,
+    val createdAt: Double? = null,
 ) {
     fun toJson(): JsonObject = buildJsonObject {
         put("userID", userID)
         exercise?.let { put("exercise", it.toJson()) }
         put("midi", JsonArray(midi.map { it.toJson() }))
         texts?.let { put("texts", JsonArray(it.map { t -> t.toJson() })) }
+        ghosts?.let { put("ghosts", JsonArray(it.map { g -> g.toJson() })) }
         createdAt?.let { put("createdAt", numberElement(it)) }
+    }
+
+    /** This document held to what this app could have written: patterns capped, and the
+     *  exercise cut to as many repetitions as fit the timeline and the half hour. */
+    fun withinLimits(): SharedExerciseDoc {
+        val m = midi.capped(ExerciseLimits.notesPerRepetition)
+        val t = texts?.capped(ExerciseLimits.labelsPerRepetition)
+        val g = ghosts?.capped(ExerciseLimits.ghostsPerRepetition)
+        var e = exercise
+        if (e != null) {
+            val extent = PatternExtent(m, g ?: emptyList(), t ?: emptyList())
+            if (!e.fitsTimeline(extent.items)) e = e.copy(repeatCount = mostRepeats(extent.items))
+            if (!e.fitsLength(extent, ExerciseLimits.maxDuration)) {
+                val base = e
+                e = e.copy(repeatCount = ExerciseLimits.furthest(1, base.repeatCount) { repeats ->
+                    base.copy(repeatCount = repeats).fitsLength(extent, ExerciseLimits.maxDuration)
+                })
+            }
+            e = e.withinLimits()
+        }
+        val c = createdAt?.takeIf { it.isFinite() }
+        return SharedExerciseDoc(userID, e, m, t, g, c)
     }
 
     companion object {
@@ -75,6 +112,7 @@ class SharedExerciseDoc(
                 exercise = exercise,
                 midi = decodeNotes(json["midi"]),
                 texts = json["texts"]?.let { if (it is JsonArray) decodeTexts(it) else null },
+                ghosts = json["ghosts"]?.let { if (it is JsonArray) decodeNotes(it) else null },
                 createdAt = (json["createdAt"] as? JsonPrimitive)?.doubleOrNull,
             )
         }
@@ -90,7 +128,16 @@ data class PublicProfileDoc(
     val description: String? = null,
     val joinedAt: Double? = null,
     val picture: ProfilePictureDoc? = null,
-)
+) {
+    /** Held to what the profile screen lets anybody write: this is shown to every user who
+     *  opens the profile. */
+    fun withinLimits(): PublicProfileDoc = copy(
+        username = username.limited(TextLimit.username),
+        description = description?.limited(TextLimit.profileDescription),
+        joinedAt = joinedAt?.takeIf { it.isFinite() },
+        picture = picture?.takeIf { it.isWithinLimits },
+    )
+}
 
 sealed class UsernameClaimResult {
     data object Accepted : UsernameClaimResult()
@@ -141,6 +188,10 @@ object CommunitySync {
         "44444444-4444-4444-4444-444444444444",
     )
     private const val maxProfileBytes = 60_000
+    /** The most a fetched public profile record may hold before it isn't decoded at all. */
+    private const val maxPublicProfileBytes = 200_000
+    /** A shared-exercise document bigger than any this app could write isn't decoded. */
+    private const val maxSharedExerciseBytes = 1_000_000
 
     val counts = CommunityCounts()
     lateinit var list: CommunityFeed
@@ -216,7 +267,12 @@ object CommunitySync {
         ProfilePictureStore.restoreIfNeeded()
         readyToUpload = true
         scheduleUpload()
-        AppScope.launch { refreshRecommendationDifficulties() }
+        AppScope.launch {
+            refreshRecommendationDifficulties()
+            // After the fetch, so an edited bundled exercise whose own id the server has
+            // rated already is left to that rating.
+            seedEditedBundledDifficulties()
+        }
         AppScope.launch { uploadDifficultySeeds() }
         list.refresh()
     }
@@ -246,14 +302,6 @@ object CommunitySync {
 
     fun exercise(publicExerciseID: UUID): Exercise? = fetchedExercises[publicExerciseID]
 
-    fun uploaderID(named: String, feed: CommunityFeed): String? {
-        if (named.isEmpty()) return null
-        for (exercise in feed.exercises) {
-            if (exercise.uploaderName == named) feed.uploaderIDs[exercise.id]?.let { return it }
-        }
-        return uploaderNames.entries.firstOrNull { it.value == named }?.key
-    }
-
     fun uploaderID(publicExerciseID: UUID): String? = fetchedUploaderIDs[publicExerciseID]
 
     // MARK: - Upload
@@ -264,7 +312,9 @@ object CommunitySync {
     }
 
     private suspend fun uploadSharedExercises() {
-        if (!readyToUpload || DeleteEverything.isServerWipePending) return
+        // Held while a "Delete Everything" still owes the server the exercises this user
+        // shared: the retry takes down every one it finds under their id.
+        if (!readyToUpload || DeleteEverything.isTakingDownSharedExercises) return
         val userID = PublicIdentifier.user
         val publicExercises = ExerciseStore.exercises.filter { it.visibility == ExerciseVisibility.Public }
         val onServer = (Defaults.stringList(uploadedExerciseIDsKey) ?: emptyList()).toMutableSet()
@@ -272,9 +322,10 @@ object CommunitySync {
         for (exercise in publicExercises) {
             val idString = exercise.id.upper
             val t = ExerciseStore.texts(exercise.id)
+            val g = ExerciseStore.ghosts(exercise.id)
             val shared = exercise.copy(id = PublicIdentifier.exercise(exercise.id))
             val doc = SharedExerciseDoc(userID, shared, ExerciseStore.notes(exercise.id),
-                t.ifEmpty { null }, shareDate(shared.id))
+                t.ifEmpty { null }, g.ifEmpty { null }, shareDate(shared.id))
             val body = AppJson.encodeToString(JsonElement.serializer(), sortedKeys(doc.toJson()))
             if (body == lastUploadedBodies[idString]) {
                 onServer += idString
@@ -295,8 +346,14 @@ object CommunitySync {
         Defaults.setStringList(uploadedExerciseIDsKey, onServer.sorted())
     }
 
+    /** Takes one shared exercise off the server: its record is first written over with a
+     *  tombstone, which already takes it off everyone's Community tab, and then deleted by
+     *  that id, which takes the row itself away. Done once the tombstone is in; the delete
+     *  only tidies up. */
     private suspend fun deleteSharedExercise(publicExerciseID: String): Boolean {
-        if (!ServerDelete.storage(publicExerciseID, sharedExerciseType)) return false
+        val entityID = publicExerciseID.lowercase()
+        if (!tombstone(entityID)) return false
+        ServerDelete.storage(entityID, sharedExerciseType)
         val id = parseUUID(publicExerciseID) ?: return true
         counts.likeCounts = counts.likeCounts - id
         counts.downloadCounts = counts.downloadCounts - id
@@ -307,6 +364,15 @@ object CommunitySync {
             persistShareDates()
         }
         return true
+    }
+
+    /** Writes one shared exercise's record over with a document with no exercise in it,
+     *  which every version of the app skips, and no name or description for a search to
+     *  match. Its `customId1` is the exercise's own id, so a delete by that id finds this
+     *  one row and nothing else this user has shared. */
+    private suspend fun tombstone(entityID: String): Boolean {
+        val body = AppJson.encodeToString(JsonElement.serializer(), sortedKeys(SharedExerciseDoc(PublicIdentifier.user).toJson()))
+        return post(body, entityID, entityID, "", "")
     }
 
     private fun shareDate(publicExerciseID: UUID): Double? {
@@ -323,7 +389,9 @@ object CommunitySync {
         val url = Server.url("persist/$publicExerciseID/$sharedExerciseType", listOf(
             "customId1" to userID,
             "customName" to exerciseName,
-            "description" to description,
+            // Only the start of a long description: all of it is in the body, and this
+            // copy, for the server's search, has to fit in the request's first line.
+            "description" to description.limitedToUTF8Bytes(TextLimit.uploadedDescriptionBytes),
             "customId2" to publicExerciseID,
         ))
         val response = Server.post(url, body) ?: return false
@@ -393,6 +461,9 @@ object CommunitySync {
         if (response.isSuccess) {
             rememberOwnName(doc.username, userID)
             AccountBlock.lift()
+            // Under the same id, so it has replaced the one a "Delete Everything" couldn't
+            // take down, name, description and picture included.
+            DeleteEverything.publicProfileReplaced()
             return UsernameClaimResult.Accepted
         }
         AccountBlock.daysLeft(response.text)?.let {
@@ -420,11 +491,78 @@ object CommunitySync {
         return ServerDelete.storage(PublicIdentifier.user, publicProfileType)
     }
 
+    /** Takes down every exercise this user has shared. One delete by their id does it
+     *  where the server has that delete; otherwise each one found listed under their id,
+     *  and each one this install remembers sharing, is tombstoned and deleted on its own. */
     suspend fun deleteAllSharedExercises(): Boolean {
-        if (!ServerDelete.storage(PublicIdentifier.user, sharedExerciseType)) return false
+        val userID = PublicIdentifier.user
+        if (ServerDelete.storage(userID, sharedExerciseType)) {
+            forgetUploadedExercises()
+            return true
+        }
+        val listed = liveSharedExerciseIDs(userID) ?: return false
+        val remembered = (Defaults.stringList(uploadedExerciseIDsKey) ?: emptyList())
+            .map { PublicIdentifier.exerciseID(it).lowercase() }
+        var allGone = true
+        for (id in (listed + remembered).toSortedSet()) {
+            if (!deleteSharedExercise(id)) allGone = false
+        }
+        if (allGone) forgetUploadedExercises()
+        return allGone
+    }
+
+    private fun forgetUploadedExercises() {
         lastUploadedBodies.clear()
         Defaults.remove(uploadedExerciseIDsKey)
-        return true
+    }
+
+    /** The public ids of every live shared exercise listed under `userID`, read page by
+     *  page; null when the listing couldn't be read to its end. */
+    private suspend fun liveSharedExerciseIDs(userID: String): List<String>? {
+        var sortKeys = CommunitySort.Newest.serverSortBy
+        val ids = ArrayList<String>()
+        var page = 0
+        while (page < maxListingPages) {
+            val sortBy = sortKeys.firstOrNull() ?: return null
+            when (val result = CommunityFeed.fetchPage(sharedExerciseType, sortBy, "DESC", page, emptyList())) {
+                is CommunityFeed.PageResult.Failed -> return null
+                is CommunityFeed.PageResult.UnknownSortKey -> {
+                    sortKeys = sortKeys.drop(1)
+                    ids.clear()
+                    page = 0
+                }
+                is CommunityFeed.PageResult.Page -> {
+                    if (result.isLast) return ids
+                    for (record in result.records) {
+                        if (record.customId1?.lowercase() != userID.lowercase()) continue
+                        val doc = runCatching { SharedExerciseDoc.fromJson(AppJson.parseToJsonElement(record.jsonData).jsonObject) }
+                            .getOrNull() ?: continue
+                        if (doc.exercise == null) continue
+                        ids += record.entityId.lowercase()
+                    }
+                    page += 1
+                }
+            }
+        }
+        return null
+    }
+
+    private const val maxListingPages = 300
+
+    /** The keys the community fetch writes patterns under, which a "Delete Everything"
+     *  leaves to the fetch that wrote them. */
+    val cachedPatternKeys: Set<String>
+        get() {
+            val ids = (Defaults.stringList(cachedPatternIDsKey) ?: emptyList()).mapNotNull { parseUUID(it) }
+            return (listOf(cachedPatternIDsKey) + ids.flatMap {
+                listOf(ExerciseStore.midiKey(it), ExerciseStore.midiTextKey(it), ExerciseStore.midiGhostKey(it))
+            }).toSet()
+        }
+
+    /** After a "Delete Everything": fetch the difficulties and the community list again. */
+    fun refreshAfterWipe() {
+        AppScope.launch { refreshRecommendationDifficulties() }
+        AppScope.launch { list.refresh() }
     }
 
     suspend fun deleteAllEvents(): Boolean {
@@ -474,15 +612,18 @@ object CommunitySync {
     }
 
     suspend fun fetchPublicProfile(userID: String): ProfileFetch {
-        val response = Server.get(Server.url("fetch-private/$userID/$publicProfileType")) ?: return ProfileFetch.Failed
+        // Another user's document: read no more of it than a profile weighs.
+        val response = Server.get(Server.url("fetch-private/$userID/$publicProfileType"), Server.maxProfileBytes)
+            ?: return ProfileFetch.Failed
         if (!response.isSuccess) {
             Log.w("CommunitySync", "profile fetch failed with status ${response.status}")
             return ProfileFetch.Failed
         }
         val records = decodeRecords(response.text) ?: return ProfileFetch.Failed
         val record = records.firstOrNull { it.storageType == publicProfileType } ?: return ProfileFetch.Answered(null)
+        if (record.jsonData.toByteArray(Charsets.UTF_8).size > maxPublicProfileBytes) return ProfileFetch.Answered(null)
         val doc = runCatching { AppJson.decodeFromString(PublicProfileDoc.serializer(), record.jsonData) }.getOrNull()
-        return ProfileFetch.Answered(doc)
+        return ProfileFetch.Answered(doc?.withinLimits())
     }
 
     // MARK: - Likes, downloads & plays
@@ -517,7 +658,7 @@ object CommunitySync {
         val scored = ScoreHistory.all().keys.mapNotNull { parseUUID(it) }.toSet()
         val wanted = ExerciseStore.exercises
             .filter { it.id in ExerciseStore.recommendationWhitelist || it.id in scored }
-            .map { PublicIdentifier.exercise(it.id) }
+            .map { ExerciseStore.ratingID(it.id) }
         apply(fetchDifficulties(wanted))
         SkillLevelStore.recompute()
     }
@@ -604,7 +745,12 @@ object CommunitySync {
 
     fun deletePlayEvents(exerciseIDs: List<UUID>) {
         if (exerciseIDs.isEmpty()) return
-        val publicIDs = exerciseIDs.map { PublicIdentifier.exercise(it) }
+        // A bundled exercise's runs can sit under two ids: the shared one, for runs sung as
+        // it ships, and this install's own, for runs sung after the user edited it.
+        val publicIDs = exerciseIDs.flatMap { id ->
+            if (ExerciseStore.isBundled(id)) listOf(PublicIdentifier.exercise(id), PublicIdentifier.editedBundledExercise(id))
+            else listOf(PublicIdentifier.exercise(id))
+        }
         counts.playCounts = counts.playCounts - publicIDs.toSet()
         persistCounts()
         AppScope.launch {
@@ -624,12 +770,15 @@ object CommunitySync {
 
     // MARK: - Estimated difficulty
 
+    /** Estimates an exercise's difficulty from its notes. A bundled exercise is left out
+     *  while it is the way it ships; once edited, it is rated under an id of this
+     *  install's own and estimated like any other exercise. */
     fun seedDifficulty(exerciseID: UUID) {
-        if (ExerciseStore.isBundled(exerciseID)) return
+        if (ExerciseStore.isBundled(exerciseID) && !ExerciseStore.isBundledEdited(exerciseID)) return
         val exercise = ExerciseStore.exercise(exerciseID) ?: return
         val rating = ExerciseDifficulty.rating(exercise, ExerciseStore.notes(exerciseID)) ?: return
         val score = ExerciseDifficulty.expectedScore(rating)
-        val publicExerciseID = PublicIdentifier.exercise(exerciseID)
+        val publicExerciseID = seedID(exerciseID)
         inheritedDifficultyEstimates[exerciseID]?.let { inherited ->
             if (inherited == score) return
             inheritedDifficultyEstimates.remove(exerciseID)
@@ -662,7 +811,7 @@ object CommunitySync {
             while (seedUploadRequested) {
                 seedUploadRequested = false
                 for ((exerciseID, score) in HashMap(pendingDifficultySeeds)) {
-                    val publicExerciseID = PublicIdentifier.exercise(exerciseID)
+                    val publicExerciseID = seedID(exerciseID)
                     val entityID = publicExerciseID.lower
                     var posted = true
                     for (userID in seedUserIDs) {
@@ -678,6 +827,19 @@ object CommunitySync {
         } finally {
             isUploadingSeeds = false
         }
+    }
+
+    /** The public id an exercise's estimate rows are posted under: its own, or for a
+     *  bundled exercise always the edited one, so an estimate still pending when it is put
+     *  back the way it ships never reaches the id everyone shares. */
+    private fun seedID(exerciseID: UUID): UUID =
+        if (ExerciseStore.isBundled(exerciseID)) PublicIdentifier.editedBundledExercise(exerciseID)
+        else PublicIdentifier.exercise(exerciseID)
+
+    /** Estimates every edited bundled exercise, at launch: the edits that never went
+     *  through the settings screen or the editor (restored, imported, or made before). */
+    private fun seedEditedBundledDifficulties() {
+        for (id in ExerciseStore.editedBundledIDs) seedDifficulty(id)
     }
 
     fun inheritDifficulty(copyID: UUID, publicSourceID: UUID) {
@@ -807,8 +969,10 @@ object CommunitySync {
                 docs += FetchedDoc(cached.second, source)
                 continue
             }
+            // A document bigger than any this app could write isn't decoded at all.
+            if (record.jsonData.length > maxSharedExerciseBytes) continue
             val doc = runCatching { SharedExerciseDoc.fromJson(AppJson.parseToJsonElement(record.jsonData).jsonObject) }
-                .getOrNull() ?: continue
+                .getOrNull()?.withinLimits() ?: continue
             decodedDocs[record.entityId] = source to doc
             docs += FetchedDoc(doc, source)
         }
@@ -843,6 +1007,8 @@ object CommunitySync {
             ExerciseStore.setNotes(doc.midi, exercise.id)
             val texts = doc.texts
             if (texts != null) ExerciseStore.setTexts(texts, exercise.id) else Defaults.remove(ExerciseStore.midiTextKey(exercise.id))
+            val ghosts = doc.ghosts
+            if (ghosts != null) ExerciseStore.setGhosts(ghosts, exercise.id) else Defaults.remove(ExerciseStore.midiGhostKey(exercise.id))
             cachedPatternSources[exercise.id] = fetchedDoc.source
         }
         val cached = (Defaults.stringList(cachedPatternIDsKey) ?: emptyList()).toSet()
@@ -851,6 +1017,7 @@ object CommunitySync {
                 val id = parseUUID(idString) ?: continue
                 Defaults.remove(ExerciseStore.midiKey(id))
                 Defaults.remove(ExerciseStore.midiTextKey(id))
+                Defaults.remove(ExerciseStore.midiGhostKey(id))
                 cachedPatternSources.remove(id)
             }
             Defaults.setStringList(cachedPatternIDsKey, cachedIDs)

@@ -171,6 +171,8 @@ private:
     bool anchorValid_ = false;
     bool anchorAccurate_ = false;
     int64_t anchorNs_ = 0;
+    // When the playhead stopped, while `isSuspended_` (see `pauseForBackground`).
+    int64_t suspendedAtNs_ = 0;
     int64_t calibrateUntilNs_ = 0;
     int lateChecks_ = 0;
     double lateDrift_ = 0;
